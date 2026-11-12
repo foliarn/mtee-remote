@@ -19,6 +19,7 @@ from mtee.plugins.remote.activity import (  # pyright: ignore[reportMissingImpor
     LOG_ID,
     MORE_CHANGES_ID,
     SHOWN_CHANGES,
+    SYNC_OFF_ROW,
     RemoteActivity,
 )
 from mtee.plugins.remote.conflicts import (  # pyright: ignore[reportMissingImports]  # pyright: ignore[reportMissingImports]
@@ -34,7 +35,11 @@ from mtee.plugins.remote.engine import (  # pyright: ignore[reportMissingImports
     MANUAL,
     set_sync_mode,
 )
+from mtee.plugins.remote.first_match import (  # pyright: ignore[reportMissingImports]
+    DONE_SETTING,
+)
 from mtee.plugins.remote.push import retry_failed  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.sources import remember_item  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     CONFLICT_OPEN,
     RemoteStore,
@@ -126,6 +131,11 @@ def harness(tmp_path: Path) -> Harness:
     return Harness(context, store, engine, conflicts, view, list(view.contributions()))
 
 
+def _set_up_sync(harness: Harness) -> None:
+    """Mark the first match as done: sync is set up (the Sync tab's first match has run)."""
+    harness.context.settings.set(DONE_SETTING, "true")
+
+
 def _section(contributions: list[Any], section_id: str) -> SidebarSection:
     for item in contributions:
         if isinstance(item, SidebarSection) and item.section_id == section_id:
@@ -165,11 +175,26 @@ def test_the_activity_and_its_four_sections_are_contributed(harness: Harness) ->
         assert item.model is harness.view.model(item.section_id)
 
 
-def test_an_empty_plugin_says_everything_is_up_to_date(harness: Harness) -> None:
-    assert harness.rows(CHANGES_ID) == [UP_TO_DATE_ROW]
+def test_an_empty_plugin_says_sync_is_off_until_it_is_set_up(harness: Harness) -> None:
+    assert harness.rows(CHANGES_ID) == [SYNC_OFF_ROW]
     assert harness.rows(CONFLICTS_ID) == []
     assert harness.rows(BACKUPS_ID) == []
     assert harness.rows(LOG_ID) == []
+
+
+def test_with_sync_set_up_an_empty_plugin_says_everything_is_up_to_date(harness: Harness) -> None:
+    _set_up_sync(harness)
+    assert harness.rows(CHANGES_ID) == [UP_TO_DATE_ROW]
+
+
+def test_the_sync_off_row_shows_only_when_nothing_is_queued(harness: Harness) -> None:
+    with harness.store.transaction() as conn:
+        enqueue(conn, kind="upload", track_id="t1", item_id=None)
+
+    # Sync off with a queued change: the queue is listed, not the sync-off sentence.
+    rows = harness.rows(CHANGES_ID)
+    assert [row["name"] for row in rows] == ["Upload a"]
+    assert SYNC_OFF_ROW not in rows
 
 
 def test_queue_rows_name_each_operation_and_a_blocked_one_is_a_warning(harness: Harness) -> None:
@@ -188,6 +213,7 @@ def test_queue_rows_name_each_operation_and_a_blocked_one_is_a_warning(harness: 
 
 
 def test_a_done_queue_entry_is_not_listed(harness: Harness) -> None:
+    _set_up_sync(harness)
     with harness.store.transaction() as conn:
         enqueue(conn, kind="upload", track_id="t1", item_id=None)
     with harness.store.transaction() as conn:
@@ -348,7 +374,35 @@ def test_refresh_asks_the_core_again_only_when_a_count_or_the_mode_changed(
     assert calls == [1, 1, 1, 1]
 
 
+def test_with_sync_off_the_foot_names_the_server_library_and_says_sync_is_off(
+    harness: Harness,
+) -> None:
+    harness.view.refresh()
+    assert harness.view.foot.rows() == [
+        {"text": "The server cannot be reached.", "tone": "warning"},
+        {"text": "Server library · 0 songs", "tone": "muted"},
+        {"text": "Sync is off", "tone": "muted"},
+    ]
+
+    remember_item(harness.store, {"item_id": "a", "root_id": "r", "relative_path": "a.flac"})
+    harness.view.refresh()
+    assert harness.view.foot.rows()[1] == {"text": "Server library · 1 song", "tone": "muted"}
+    remember_item(harness.store, {"item_id": "b", "root_id": "r", "relative_path": "b.flac"})
+    harness.view.refresh()
+    assert harness.view.foot.rows()[1] == {"text": "Server library · 2 songs", "tone": "muted"}
+
+
+def test_with_sync_set_up_the_foot_keeps_the_connection_and_the_mode(harness: Harness) -> None:
+    _set_up_sync(harness)
+    harness.view.refresh()
+    assert harness.view.foot.rows() == [
+        {"text": "The server cannot be reached.", "tone": "warning"},
+        {"text": "Auto sync", "tone": "muted"},
+    ]
+
+
 def test_the_foot_says_the_connection_then_the_mode_and_what_waits(harness: Harness) -> None:
+    _set_up_sync(harness)
     activity = next(item for item in harness.contributions if isinstance(item, PluginActivity))
     assert activity.foot is harness.view.foot
     harness.view.refresh()
@@ -390,7 +444,10 @@ def test_the_connection_line_follows_the_state(
     first = view.foot.rows()[0]
     assert (first["text"], first["tone"]) == expected
     if state == "disconnected":
-        assert view.foot.rows()[1] == {"text": "Connect in Settings > Remote.", "tone": "muted"}
+        assert view.foot.rows()[1] == {
+            "text": "Connect: Plugins > MTEE Remote.",
+            "tone": "muted",
+        }
 
 
 def _many_conflicts(

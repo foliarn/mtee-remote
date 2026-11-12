@@ -127,7 +127,7 @@ _NETWORK_TEXT = "The server cannot be reached. Nothing was changed; try again wh
 _NOT_CONNECTED = "Connect to MTEE Remote first. Nothing was changed."
 _NO_FOLDER = (
     "No folder of this computer is linked with a server folder for this track. Link it in "
-    "Settings > Remote. Nothing was changed."
+    "Plugins > MTEE Remote, Sync tab. Nothing was changed."
 )
 _UNREADABLE = "The file of this track could not be read. Nothing was changed."
 _CHANGED = "The file changed while it was sent. Nothing was changed on the server; try again."

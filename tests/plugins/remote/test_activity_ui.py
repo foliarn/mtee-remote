@@ -63,10 +63,10 @@ def test_the_remote_activity_button_draws_its_sections(qapp: object, tmp_path: P
             assert title in texts, title
         for section in SECTIONS:
             assert find_item(window, f"pluginSection_remote.{section}") is not None, section
-        assert "Everything is up to date" in texts
+        assert "Sync is off. Set it up in Plugins > MTEE Remote, Sync tab." in texts
         # The foot of the tool window says where the sync stands (the header icon only on hover).
         assert "Not connected." in texts
-        assert "Connect in Settings > Remote." in texts
+        assert "Connect: Plugins > MTEE Remote." in texts
         assert find_item(window, "pluginPaneAction_sync") is not None
         assert find_item(window, "pluginPaneAction_fetch") is not None
         # Auto is the default: Apply is not drawn, and the empty sections show no count.

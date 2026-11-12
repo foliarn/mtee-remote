@@ -77,10 +77,6 @@ class AutoPull:
     def _loop(self, client: RemoteClient, stop: threading.Event, job: JobContext) -> None:
         try:
             while not stop.is_set():
-                if not self._store.mappings():
-                    # Nothing to apply until a folder is mapped; the changes wait on the server.
-                    stop.wait(RETRY_S)
-                    continue
                 try:
                     job.raise_if_cancelled()
                     fetch_once(self._context, self._store, client, job, wait=PULL_WAIT_S)

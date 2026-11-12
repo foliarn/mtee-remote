@@ -23,6 +23,7 @@ from mtee.plugins.remote.first_match import (  # pyright: ignore[reportMissingIm
     apply_match,
     build_match,
     owned_tracks,
+    sync_is_set_up,
 )
 from mtee.plugins.remote.matcher import (  # pyright: ignore[reportMissingImports]
     DUPLICATE,
@@ -233,25 +234,24 @@ class _NoServerConnection:
         return None
 
 
-def test_the_first_connection_asks_once_and_only_with_a_linked_folder(tmp_path: Path) -> None:
+def test_a_connection_does_not_start_the_first_match(tmp_path: Path) -> None:
     notices: list[str] = []
     library = FakeLibrary([tmp_path / "Local"], [])
     context = dataclasses.replace(make_context(tmp_path, library), notify=notices.append)
     controller = FirstMatchController(
         context, cast(ConnectionManager, _NoServerConnection()), FirstMatchBackend()
     )
-
-    controller.on_state("connected")
-    assert notices == []  # no folder is linked yet: nothing runs
-
     RemoteStore(context).save_mapping(FolderMapping(str(tmp_path / "Local"), "root-1", ""))
-    controller.on_state("connected")
-    assert notices == ["Connect to the server first."]  # the match was started, then refused
+
+    # The first match is no longer triggered by a connection: nothing is asked, nothing runs.
+    assert not hasattr(controller, "on_state")
+    assert not hasattr(controller, "first_connection")
+    assert notices == []
+    assert not sync_is_set_up(context)
 
     context.settings.set("first_match_done", "true")
-    notices.clear()
-    controller.on_state("connected")
-    assert notices == []  # done once: a later connection does not ask again
+    assert sync_is_set_up(context)
+    assert notices == []
 
 
 def test_a_local_subfolder_owns_only_the_tracks_inside_it(tmp_path: Path) -> None:
@@ -326,7 +326,7 @@ def test_apply_match_returns_the_waiting_ids_and_a_second_run_returns_the_same_o
 
 
 def run_start_sync(
-    context: PluginContext, report: MatchReport, choice: str
+    context: PluginContext, report: MatchReport, choice: str, set_up: list[str] | None = None
 ) -> tuple[list[tuple[tuple[str, ...], str]], list[str]]:
     """Press Start sync with ``choice`` in the summary; return the settle calls and the sentences.
 
@@ -348,6 +348,8 @@ def run_start_sync(
     )
     settled: list[tuple[tuple[str, ...], str]] = []
     controller.set_settle(lambda ids, how: settled.append((tuple(ids), how)))
+    if set_up is not None:
+        controller.set_on_set_up(lambda: set_up.append("set up"))
     backend.show(report, "first")
     backend.setChoice(choice)
     backend.startSync()
@@ -398,3 +400,49 @@ def test_no_tags_differ_settles_nothing(
     assert settled == []
     assert conflict_ids(context) == []
     assert "0 tags to decide." in notices[-1]
+
+
+def journal_cursor(context: PluginContext) -> str | None:
+    row = (
+        RemoteStore(context)
+        .connection()
+        .execute("SELECT value FROM remote_cursors WHERE name = 'journal'")
+        .fetchone()
+    )
+    return None if row is None else str(row["value"])
+
+
+def set_journal_cursor(context: PluginContext, value: str) -> None:
+    with RemoteStore(context).transaction() as conn:
+        conn.execute("INSERT INTO remote_cursors (name, value) VALUES ('journal', ?)", (value,))
+
+
+def test_the_first_start_sync_reads_the_journal_again_from_its_start(
+    tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser
+) -> None:
+    # The catalog left the cursor at the newest change; the records before it were not applied.
+    context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
+    set_journal_cursor(context, "7")
+    with signed_in(remote_server, username, password) as client:
+        report = build_match(context, client, [mapping], fake_job())
+
+    set_up: list[str] = []
+    run_start_sync(context, report, "later", set_up)
+
+    assert journal_cursor(context) == "0"
+    assert sync_is_set_up(context)
+    assert set_up == ["set up"], "the views that say Sync is off are told once"
+
+
+def test_a_later_start_sync_keeps_the_journal_cursor(
+    tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser
+) -> None:
+    context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
+    context.settings.set("first_match_done", "true")
+    set_journal_cursor(context, "7")
+    with signed_in(remote_server, username, password) as client:
+        report = build_match(context, client, [mapping], fake_job())
+
+    run_start_sync(context, report, "later")
+
+    assert journal_cursor(context) == "7"

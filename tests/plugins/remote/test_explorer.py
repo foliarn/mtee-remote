@@ -17,6 +17,7 @@ from mtee.plugins.remote.availability import (  # pyright: ignore[reportMissingI
 )
 from mtee.plugins.remote.explorer import (  # pyright: ignore[reportMissingImports]
     FOLDS_KEY,
+    ROOTS_KEY,
     SECTION_ID,
     TAB_KIND,
     ServerFolders,
@@ -43,6 +44,7 @@ from mtee.plugins.api import (
 )
 
 ROOT = "root-1"
+ROOT_2 = "root-2"
 WARM = {
     "title": ["Warm Static"],
     "artist": ["Loop Foundry"],
@@ -105,13 +107,14 @@ def _tree(tmp_path: Path, tracks: int = 2) -> Tree:
     context = make_context(tmp_path, library)
     store = RemoteStore(context)
     store.save_mapping(FolderMapping(str(music), ROOT, ""))
+    context.settings.set_json(ROOTS_KEY, {"roots": {ROOT: "Music", ROOT_2: "Archive"}})
     _item(store, "i1", "House/Deep House/a.flac", metadata=WARM)
     _item(store, "i2", "House/Deep House/b.flac")
     _item(store, "i3", "House/c.flac")
     _item(store, "i4", "Techno/d.flac")
     _item(store, "i5", "Incoming/e.flac")
-    # A folder of another server root is not mapped here, so it is not shown.
-    _item(store, "x1", "Other/f.flac", root="root-2")
+    # A folder of a server root with no mapping here is listed too (plan 140).
+    _item(store, "x1", "Other/f.flac", root=ROOT_2)
     return Tree(context, store, ServerFolders(context, store), library, music)
 
 
@@ -124,10 +127,13 @@ def _by_id(folders: ServerFolders) -> dict[str, dict[str, Any]]:
     return {row["id"]: row for row in folders.build()}
 
 
-def test_the_tree_lists_the_mapped_folders_with_depth_and_counts(tree: Tree) -> None:
+def test_the_tree_lists_every_root_with_depth_and_counts(tree: Tree) -> None:
     rows = tree.folders.build()
 
+    # The roots are sorted by name: Archive (root-2) before Music (root-1).
     assert [row["id"] for row in rows] == [
+        f"{ROOT_2}/",
+        f"{ROOT_2}/Other",
         f"{ROOT}/",
         f"{ROOT}/House",
         f"{ROOT}/House/Deep House",
@@ -143,6 +149,8 @@ def test_the_tree_lists_the_mapped_folders_with_depth_and_counts(tree: Tree) -> 
         "expanded": True,
         "count": "5",
     }
+    assert by_id[f"{ROOT_2}/"]["name"] == "Archive"
+    assert by_id[f"{ROOT_2}/Other"]["depth"] == 1
     assert by_id[f"{ROOT}/House"]["depth"] == 1
     assert by_id[f"{ROOT}/House"]["count"] == "3"
     assert by_id[f"{ROOT}/House/Deep House"]["depth"] == 2
@@ -151,19 +159,29 @@ def test_the_tree_lists_the_mapped_folders_with_depth_and_counts(tree: Tree) -> 
     assert by_id[f"{ROOT}/Techno"]["count"] == "1"
 
 
-def test_a_subfolder_mapping_starts_at_its_folder(tree: Tree) -> None:
+def test_a_subfolder_mapping_does_not_filter_the_tree(tree: Tree) -> None:
+    before = [row["id"] for row in tree.folders.build()]
     tree.store.save_mapping(FolderMapping(str(tree.music), ROOT, "House"))
-    rows = tree.folders.build()
 
-    assert [row["id"] for row in rows] == [f"{ROOT}/House", f"{ROOT}/House/Deep House"]
-    assert rows[0]["name"] == "House"
-    assert rows[0]["depth"] == 0
-    assert rows[1]["depth"] == 1
-    assert rows[0]["count"] == "3"
+    assert [row["id"] for row in tree.folders.build()] == before
+    assert _by_id(tree.folders)[f"{ROOT}/House"]["count"] == "3"
 
 
-def test_an_unmapped_server_root_is_not_shown(tree: Tree) -> None:
-    assert not any("root-2" in row["id"] for row in tree.folders.build())
+def test_an_unmapped_server_root_is_shown_with_its_name(tmp_path: Path) -> None:
+    tree = _tree(tmp_path)
+    tree.store.remove_mapping(str(tree.music))  # the root has no folder here at all
+
+    by_id = _by_id(tree.folders)
+    assert by_id[f"{ROOT_2}/"]["name"] == "Archive"
+    assert by_id[f"{ROOT_2}/"]["count"] == "1"
+    assert by_id[f"{ROOT}/"]["count"] == "5"
+
+
+def test_a_root_without_a_stored_name_is_called_server_library(tree: Tree) -> None:
+    tree.context.settings.set_json(ROOTS_KEY, {"roots": {}})
+    by_id = _by_id(tree.folders)
+    assert by_id[f"{ROOT_2}/"]["name"] == "Server library"
+    assert tree.folders.tab_title(f"{ROOT_2}/") == "Server library"
 
 
 def test_a_library_of_up_to_2000_tracks_starts_expanded(tree: Tree) -> None:

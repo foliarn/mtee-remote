@@ -38,7 +38,8 @@ _GROUP_TEXT = {
 _TONE = {"tags_differ": "warning", "not_matched": "secondary"}
 _REASON = {UNREADABLE: "Cannot be read", DUPLICATE: "A second copy of a track already matched"}
 FOOTER = (
-    "Nothing moves before you press Start sync. You can run the match again from Settings > Remote."
+    "Nothing moves before you press Start sync. You can run the match again from "
+    "Plugins > MTEE Remote, Sync tab."
 )
 
 

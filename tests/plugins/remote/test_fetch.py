@@ -96,6 +96,24 @@ def test_a_new_upload_from_the_other_device_is_a_server_only_track(
     assert not list(computer.local.rglob("*.flac"))
 
 
+def test_with_no_mapping_a_new_item_is_listed_as_a_server_only_track(
+    computer: Computer, sources: dict[str, Path]
+) -> None:
+    computer.store.remove_mapping(str(computer.local))
+    assert computer.store.mappings() == []
+    item = upload_file(computer.peer, computer.root_id, "Incoming/new.flac", sources["short"])
+    wait_hashed(computer.client, computer.root_id)
+
+    result = computer.fetch()
+
+    assert (result.server_only, result.downloaded, result.linked) == (1, 0, 0)
+    item_id = str(item["item_id"])
+    available = computer.context.track_sources.list(available_only=True)
+    assert [entry.source_key for entry in available] == [item_id]
+    assert computer.link_of_item(item_id) is None
+    assert not list(computer.local.rglob("*.flac"))
+
+
 def test_download_new_imports_the_file_into_the_mapped_folder_and_links_it(
     computer: Computer, sources: dict[str, Path]
 ) -> None:

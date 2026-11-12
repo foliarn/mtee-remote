@@ -8,6 +8,7 @@ the queue rows, the server-only rows and a log line, all in one transaction. Can
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 from collections.abc import Callable, Sequence
@@ -17,7 +18,7 @@ from typing import Any
 
 from mtee.plugins.api import JobContext, LibraryTrack, PluginContext
 
-from .client import RemoteClient
+from .client import ApiError, NetworkError, RemoteClient
 from .connection import ConnectionManager
 from .hashing import hash_tracks
 from .matcher import DUPLICATE, LocalTrack, MatchResult, ServerItem, match
@@ -40,8 +41,15 @@ from .ui.first_match_backend import FirstMatchBackend
 
 DIALOG_ID = "first_match"
 DONE_SETTING = "first_match_done"
-REF_FIRST = "first"
+# The name of the journal cursor in ``remote_cursors`` (``fetch.JOURNAL_CURSOR``; fetch imports this
+# module, so the name is repeated here rather than imported).
+JOURNAL_CURSOR = "journal"
 REF_COMPARE = "compare"
+
+
+def sync_is_set_up(context: PluginContext) -> bool:
+    """True once the first match is done: the sync (push, downloads, conflicts) is on."""
+    return context.settings.get(DONE_SETTING, "") == "true"
 
 
 @dataclass(frozen=True)
@@ -354,26 +362,19 @@ class FirstMatchController:
         self._closed = False
         # Settles the same-audio pairs with one side (plan 129.3); set once the conflicts exist.
         self._settle: Callable[[Sequence[str], str], None] | None = None
+        self._on_set_up: Callable[[], None] | None = None
         backend.bind(self.apply)
 
     def set_settle(self, settle: Callable[[Sequence[str], str], None]) -> None:
         """Give the function that settles conflicts with one side: ``settle(ids, choice)``."""
         self._settle = settle
 
+    def set_on_set_up(self, on_set_up: Callable[[], None]) -> None:
+        """Give the function called on the graphical thread once Start sync has written its rows."""
+        self._on_set_up = on_set_up
+
     def shutdown(self) -> None:
         self._closed = True
-
-    def on_state(self, state: str) -> None:
-        """Connection state changed: the first match runs once, at the first connection."""
-        if state == "connected":
-            self.first_connection()
-
-    def first_connection(self) -> None:
-        if self._context.settings.get(DONE_SETTING, "") == "true":
-            return
-        if not self._store.mappings():
-            return
-        self.run(REF_FIRST)
 
     def run(self, ref: str) -> None:
         """Match in a job, then open the summary. ``ref`` tells the dialog why it opened."""
@@ -383,7 +384,9 @@ class FirstMatchController:
             return
         mappings = self._store.mappings()
         if not mappings:
-            self._context.notify("Link a folder to a server folder first, in Settings > Remote.")
+            self._context.notify(
+                "Link a folder to a server folder first, in Plugins > MTEE Remote, Sync tab."
+            )
             return
         if self._running:
             self._context.notify("The match with the server is already running.")
@@ -412,10 +415,33 @@ class FirstMatchController:
         )
 
     def _write(self, report: MatchReport) -> SyncSummary:
-        """Write the result, then give the server-only items their tracks (plan 126.4)."""
+        """Write the result, then give the server-only items their tracks (plan 126.4).
+
+        The first time the sync is set up, the journal is read again from its start: the catalog
+        moved the cursor to the newest change while the records (play log, playlists, track data,
+        settings) were not applied, and the next fetch now brings them in. The item entries of the
+        journal are idempotent, so reading them twice changes nothing.
+        """
+        first_time = not sync_is_set_up(self._context)
         summary = apply_match(self._context, report)
         refresh_server_only(self._context, self._store)
+        if first_time:
+            self._replay_journal()
         return summary
+
+    def _replay_journal(self) -> None:
+        """Set the journal cursor back to 0, here and on the server (job thread)."""
+        with self._store.transaction() as conn:
+            conn.execute(
+                "INSERT INTO remote_cursors (name, value) VALUES (?, '0')"
+                " ON CONFLICT (name) DO UPDATE SET value = excluded.value",
+                (JOURNAL_CURSOR,),
+            )
+        # The fetch reads the local cursor first; the server's copy follows at its next page.
+        client = self._connection.client()
+        if client is not None:
+            with contextlib.suppress(NetworkError, ApiError):
+                client.put_cursor(0)
 
     def _on_matched(
         self, ref: str, report: MatchReport | None, error: BaseException | None
@@ -441,5 +467,8 @@ class FirstMatchController:
         settling = _settles(choice, summary)
         self._context.availability_changed(None)
         self._context.refresh_ui()
+        # The views that say "Sync is off" (the Remote window, the Sync tab) read it again.
+        if self._on_set_up is not None:
+            self._on_set_up()
         if settling and self._settle is not None:
             self._settle(summary.waiting, choice)

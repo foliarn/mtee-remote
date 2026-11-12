@@ -28,7 +28,7 @@ from . import maintenance
 from .backups import is_due, run_automatic
 from .client import NetworkError, RemoteClient
 from .fetch import FetchResult, fetch_once, link_pending_imports
-from .first_match import DONE_SETTING
+from .first_match import sync_is_set_up
 from .pull import AutoPull
 from .push import (
     DetectReport,
@@ -197,7 +197,9 @@ class SyncEngine(QObject):
             self._context.notify("Connect to the server first.")
             return
         if not self._first_match_done():
-            self._context.notify("Finish the first match first, in Settings > Remote.")
+            self._context.notify(
+                "Finish the first match first, in Plugins > MTEE Remote, Sync tab."
+            )
             return
         self._start(send=True)
 
@@ -214,10 +216,7 @@ class SyncEngine(QObject):
         """Start the pull loop when Auto pull is on and the device is connected; else stop it."""
         client = self._link.client()
         wanted = (
-            client is not None
-            and self._link.state == CONNECTED
-            and auto_pull_on(self._context)
-            and self._first_match_done()
+            client is not None and self._link.state == CONNECTED and auto_pull_on(self._context)
         )
         if client is None or not wanted:
             self._pull.stop()
@@ -230,9 +229,6 @@ class SyncEngine(QObject):
             return
         if self._link.state != CONNECTED:
             self._context.notify("Connect to the server first.")
-            return
-        if not self._first_match_done():
-            self._context.notify("Finish the first match first, in Settings > Remote.")
             return
         if self._fetching:
             self._context.notify("A fetch of the server is already running.")
@@ -393,4 +389,4 @@ class SyncEngine(QObject):
         self.changed.emit()
 
     def _first_match_done(self) -> bool:
-        return self._context.settings.get(DONE_SETTING, "") == "true"
+        return sync_is_set_up(self._context)

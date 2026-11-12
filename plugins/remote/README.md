@@ -1,32 +1,70 @@
 # MTEE Remote plugin
 
+## Getting started
+
+1. **Install and enable the plugin.** In the Plugins view (the tool window at the foot of the left
+   bar), install **MTEE Remote** and switch it on. Restart MTEE.
+2. **Connect.** Open **Plugins > MTEE Remote**, the **Connection** tab. Enter the server address,
+   your user name and your password, then connect. The password is never stored. MTEE signs this
+   computer in as a named device and keeps the connection.
+3. **Play the server's songs.** As soon as you are connected, the server's songs appear in the
+   lists (Tracks, Albums, Artists, search and the **Server only** filter) and in **Explorer >
+   Server**, with the server's folders. You do not link a folder first, and no first match runs.
+   A song plays at once: it streams, and its original is kept in the cache at the Original level.
+
+Nothing on this computer is changed by this. Syncing this computer's files with the server is
+optional and starts when you choose it: see **Sync (optional)** below.
+
 ## What it does
 
-Connects MTEE to your MTEE Remote server. In Settings > Remote you enter the server address, your
-user name and your password once. MTEE signs this computer in as a named device and keeps the
-connection: the cloud icon in the header of the window shows **Connected** on hover, or turns to
-**Offline** when the server cannot be reached, and MTEE checks the connection every minute, with
-longer waits after repeated failures. Settings also list the devices of your account, and you can
-revoke another device from there (MTEE asks first). Disconnect signs this computer out and revokes
-its device on the server.
+The plugin connects MTEE to your MTEE Remote server. The cloud icon in the header of the window
+shows **Connected** on hover, or turns to **Offline** when the server cannot be reached, and MTEE
+checks the connection every minute, with longer waits after repeated failures. The **Connection**
+tab also lists the devices of your account, and you can revoke another device from there (MTEE
+asks first). **Disconnect** signs this computer out and revokes its device on the server. It also
+removes the server's songs from the lists; playlists keep their entries, which show as unavailable.
+Connecting again lists them again.
 
 Where things are (MTEE 0.3.0):
 
+- **Plugins > MTEE Remote**, the plugin's page, in four tabs:
+  - **Connection**: the server, this computer and its devices.
+  - **Playback**: the quality of a track that is not on this computer, the cache size, and
+    **Clear cache**.
+  - **Sync**: the sync mode, Auto pull, the folder links, the first match and the settings that
+    travel. It says **Sync is off** until sync is set up.
+  - **Backups**: the backup choices.
 - **Remote** window, the cloud button of the left bar (Alt+4 when it is the fourth window): the
   changes waiting to be sent (Apply in Manual mode, **Retry** when one failed), the open conflicts,
   the newest backups and the activity log, with **Sync now** and **Fetch** in its header. Its foot
-  says whether this computer is connected and what waits. The button carries the number of
-  conflicts and blocked changes. Changes and Conflicts list 50 rows (failed and blocked changes
+  says whether this computer is connected and what waits. While sync is not set up, the foot says
+  how many songs the server library holds and that **Sync is off**. The button carries the number
+  of conflicts and blocked changes. Changes and Conflicts list 50 rows (failed and blocked changes
   first), then one row for the rest; for the conflicts it opens **Remote conflicts**, a tab that
   lists every one of them.
-- **Explorer > Server**: the folders of the server, each opening its tracks in a tab.
-- **Settings > Remote**: the connection, the devices, the sync, playback and backup choices, the
-  settings that travel and the folder links.
+- **Explorer > Server**: every root of the server and its folders, each opening its tracks in a
+  tab. A folder shows whether or not it is linked to a folder of this computer.
 - The **bell** of the header lists the conflicts under "Remote conflicts" (Waiting for you), and
   each finished task of the plugin (a sync, a fetch, a backup, a download) leaves one sentence
   there that says what it did, or why it failed. The Tasks window keeps their record.
 
-The **first match** links each watched folder to a server folder (Settings > Remote > Folders). A
+## Sync (optional)
+
+Sync is off until you set it up. It sends this computer's files and changes to the server, and
+brings your other devices' changes here. Nothing of it runs on connect.
+
+To start it, open **Plugins > MTEE Remote**, the **Sync** tab:
+
+1. Link a watched folder to a server folder.
+2. Press **Compare**.
+3. Press **Start sync**.
+
+The first **Start sync** reads the server's change journal again from its start, so the play log,
+playlists, track data and settings of your other devices come in at the next fetch. Until sync is
+set up, nothing is uploaded, no records are synced and there are no conflicts; the push pass does
+nothing.
+
+The **first match** links each watched folder to a server folder (Sync tab, Folders). A
 mapping can start at a subfolder on either side (**Local subfolder**, **Server subfolder**), so a
 first run can be tried on one small folder before the whole library. MTEE compares the tracks by
 their audio, not by name or tags, and shows a summary before anything moves: **Matched**, **To
@@ -38,10 +76,10 @@ the tag parts of the file are sent (FLAC, MP3, WAV, AIFF, M4A): the server rebui
 them and its own audio, and keeps it only if its SHA-256 equals this computer's; otherwise the whole
 file is sent. A track that waits for a decision is never sent.
 
-Once the first match is done (Settings > Remote, Folders), the plugin sends this computer's changes
-to the server: new tracks, tag edits (a replacement of the same server item), renames and moves
-(the same item at its new path). Files are read only; nothing on this computer is written, moved or
-deleted. Settings > Remote > Sync chooses the mode:
+Once sync is set up (Sync tab), the plugin sends this computer's changes to the server: new tracks,
+tag edits (a replacement of the same server item), renames and moves (the same item at its new
+path). Files are read only; nothing on this computer is written, moved or deleted. The Sync tab
+chooses the mode:
 
 - **Auto** (default) sends a change once its file has not changed for the idle delay (120 seconds
   by default, 0 to 3600 in the setting), checked every 60 seconds and after each library scan.
@@ -52,13 +90,14 @@ the upload from the bytes the server holds. A path already taken on the server, 
 from an out-of-date revision, is held as a blocked operation with a conflict row (resolved by the
 Conflicts section, plan 126.6). A full quota fails the operation with the server's sentence.
 
-Changes made on your other devices come in with **Fetch** (Settings > Remote > Sync), or on their
-own when **Auto pull** is on (a long poll that wakes as the server reports a change). A track added
-on another device shows as **Server only** in the lists, and plays after a download (checked by its
-SHA-256); with **Download new server tracks** on, it is downloaded into its mapped folder and linked
-once the library has scanned it. A replaced track is replaced here only when this computer's copy
-is still the one that was synced; if both changed, a conflict is recorded. A move on the server
-moves the file here. A deletion on the server never deletes the local file: it is a conflict.
+Changes made on your other devices come in with **Fetch** (Sync tab), or on their own when **Auto
+pull** is on (a long poll that wakes as the server reports a change). A track added on another
+device shows as **Server only** in the lists and plays at once, streamed and cached. With
+**Download new server tracks** on, it is downloaded into its mapped folder and linked once the
+library has scanned it; an item in a server folder with no mapping is only listed. A replaced track
+is replaced here only when this computer's copy is still the one that was synced; if both changed, a
+conflict is recorded. A move on the server moves the file here. A deletion on the server never
+deletes the local file: it is a conflict.
 
 Freeing space keeps the tracks on the server. For a track that has a copy on the server, the
 Recycle Bin confirmation (Delete, or **Free up space** in the track menu) offers **Remove from this
@@ -70,7 +109,8 @@ trash, which the administrator empties. A track that exists only on the server o
 **Delete everywhere**. A selection with a track that is on this computer alone gets the Recycle Bin
 confirmation as before. **Download** (track menu, for a Server only track) puts the original back
 in its mapped folder under the same id, checked by its SHA-256; a copy kept from playing it is
-reused. Nothing is deleted permanently.
+reused. A Server only track from a server folder with no mapping cannot be downloaded yet: link the
+folder in the Sync tab first. Nothing is deleted permanently.
 
 **Conflicts** are the cases the sync cannot settle alone. They wait in the bell under "Remote
 conflicts" and in the Conflicts section of the Remote window, and the header icon turns to the
@@ -117,6 +157,16 @@ bell until a change on either side reopens it.
   `plugins.remote.device_id` and `plugins.remote.device_name`, and the sync settings (mode, idle
   delay, Auto pull, Download new server tracks). The password is never stored, and the token is
   never in the settings or in a log.
+- The plugin settings `plugins.remote.server_roots` (the names of the server's roots, for the
+  Explorer) and `plugins.remote.catalog_read` (set once the server library has been read). Disconnect
+  clears both.
+- The table `remote_server_items`: one row per item of the server's library, read on connect, so
+  the server's songs are listed with no folder linked. A row of a song that is also linked to a
+  local file stays with the sync. Disconnect deletes the rows that are not linked, and removes the
+  Server only tracks; the rows of linked songs stay.
+- The table `remote_cursors`: the place in the server's change journal this computer has read. It
+  is kept while sync is set up; with sync off, Disconnect deletes it, so the next connection starts
+  from the server's newest change.
 - The table `remote_conflicts` of the database: one row per conflict, its state (open, decide later,
   resolved), the kind and both versions as JSON, and after a choice the action and the sentence
   that says what was done. The conflict is never deleted; it stays as the record of the choice.
@@ -126,17 +176,20 @@ bell until a change on either side reopens it.
 - `<data-dir>/plugin-data/remote/incoming` (downloads on their way into a folder) and
   `<data-dir>/plugin-data/remote/cache` (the originals of server-only tracks, kept while they play,
   checked by SHA-256 and removed least recently used above the size setting). Both hold copies
-  only; the library's own files are never written here.
+  only; the library's own files are never written here. With sync off, the cache is the only thing
+  the plugin writes on this computer.
 
 ## How to test it
 
 - Automated: `uv run pytest tests/plugins/remote`. The connection tests start a real MTEE Remote
-  server on `127.0.0.1` for the session, with temporary data and music folders. The conflict tests
-  (`test_conflicts.py`) make each kind of conflict for real with a second device, run each choice,
-  and check the server, the local calls, the link and the queue; one test opens the conflict tab
-  in the real window.
+  server on `127.0.0.1` for the session, with temporary data and music folders. The catalog tests
+  (`test_catalog.py`) read a server library with no folder linked and check the songs it lists, and
+  the conflict tests (`test_conflicts.py`) make each kind of conflict for real with a second device,
+  run each choice, and check the server, the local calls, the link and the queue; one test opens the
+  conflict tab in the real window.
 - By hand: `uv run python -m mtee --data-dir .local/dev --plugin-dir plugins`, switch the plugin
-  on in Settings > Plugins, restart, then connect in Settings > Remote to a test server.
+  on in the Plugins view, restart, then connect in **Plugins > MTEE Remote**, the Connection tab,
+  to a test server.
 
 ## Known limits
 
@@ -146,8 +199,13 @@ bell until a change on either side reopens it.
   computer no longer holds a token for; revoke it from the device list.
 - A second copy of audio that the first match left out as a duplicate is never sent. A copy added
   later is not a duplicate of anything known, so it is sent as a new item.
-- Server-only tracks are not in the Explorer. Playing one at the Original level (Settings > Remote
-  > Playback) first downloads it for up to 1.5 s: on a fast network it then plays from the cache,
+- A song that is both a local file and on the server shows twice, as the local file and as
+  **Server only**, until sync links them.
+- After linking, the playlists that held the Server only copy keep pointing to it; they do not move
+  to the local file.
+- With sync off, nothing on this computer is written by the plugin except its cache.
+- Playing a Server only track at the Original level (Plugins > MTEE Remote, Playback tab) first
+  downloads it for up to 1.5 s: on a fast network it then plays from the cache,
   so it crosses the network once. Otherwise it streams, and the copy goes on in the background
   from the bytes already received. The copy is checked by its SHA-256 once, and kept for the next
   play and for offline play; a lossy level streams and is not kept. Their cover is read from the
@@ -168,7 +226,6 @@ bell until a change on either side reopens it.
   at its last read, shown as last seen when the server cannot be reached.
 - **Remove from this computer** closes its conflict only after the core's Recycle Bin confirmation
   has removed the file from the library; until then the conflict stays open.
-- The folder, backup and settings-that-travel groups are not built yet.
 - A click on the header icon opens the first open conflict; with none it does nothing, since a
   plugin cannot open its own tool window yet.
 - A track is adopted as a server-only track under the key of its server copy. When that key is

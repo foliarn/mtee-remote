@@ -1,7 +1,8 @@
-"""Settings > Remote in the real window, started with ``--plugin-dir plugins`` (plan 126.1).
+"""The tabs of the Remote plugin's page in the real window, started with ``--plugin-dir plugins``.
 
-The window shows the Server, This computer, Sync and Settings that travel groups; the folder and
-backup groups are not drawn yet. The device rows are checked on their own.
+The page has four tabs after About: Connection (Server, This computer), Playback, Sync (with the
+settings that travel and the folders) and Backups. Each tab is checked in the window; the device
+rows are checked on their own.
 """
 
 from __future__ import annotations
@@ -10,10 +11,11 @@ import dataclasses
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     FolderMapping,
     RemoteStore,
@@ -28,9 +30,11 @@ from mtee.plugins.remote.ui.settings_backend import (  # pyright: ignore[reportM
 )
 from PySide6.QtCore import QObject
 from tests.helpers.ui_plugin import (
+    click,
     find_item,
     find_items,
     need_item,
+    plugin_ui_of,
     settle,
     start_app,
     visible_texts,
@@ -42,19 +46,24 @@ from tests.plugins.remote.helpers import FakeLibrary, make_context, press
 
 from mtee.app import _shutdown
 
-REMOTE_PAGE = "plugin:remote.remote"
+PLUGIN_ID = "remote"
 
 
-def test_settings_remote_shows_the_server_and_this_computer_groups(
+def _open_tab(runtime: Any, window: Any, key: str) -> None:
+    """Open the page of the Remote plugin in Plugins, then its tab ``key`` (plan 138.5)."""
+    cast(Any, workspace_of(runtime)).pluginsView.openDetail(PLUGIN_ID)
+    settle(runtime)
+    click(window, need_item(window, f"settingsTab_plugin:remote.{key}"))
+    settle(runtime)
+
+
+def test_connection_tab_shows_the_server_and_this_computer_groups(
     qapp: object, tmp_path: Path
 ) -> None:
     runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
     try:
-        workspace = workspace_of(runtime)
         window = window_of(runtime)
-        workspace.openSettings()
-        workspace.setSettingsPage(REMOTE_PAGE)
-        settle(runtime)
+        _open_tab(runtime, window, "connection")
 
         texts = visible_texts(window)
         for expected in (
@@ -74,32 +83,27 @@ def test_settings_remote_shows_the_server_and_this_computer_groups(
         assert find_item(window, "remoteServer") is not None
         assert find_item(window, "remoteConnection") is not None
         assert need_item(window, "action_remoteConnection").isVisible()
-        assert find_item(window, "remoteGroupSync") is not None
-        assert "Sync mode" in texts
-        # Settings that travel (plan 126.7): one switch per synced setting, drawn in this page.
-        assert find_item(window, "remoteGroupTravel") is not None
-        assert "Settings that travel" in texts
-        assert "Display name" in texts
-        assert "Loudness normalization" in texts
-        for not_yet in ("Folders", "Backups"):
+        # The Sync, Playback and Backups groups are on their own tabs.
+        assert "Sync mode" not in texts
+        assert find_item(window, "remoteGroupSync") is None
+        for not_yet in ("Folders", "Backups", "Quality on this computer"):
             assert not_yet not in texts, not_yet
     finally:
         _shutdown(runtime)
 
 
-def test_sync_group_has_the_pull_settings_and_the_idle_delay_in_minutes(
+def test_sync_tab_has_the_pull_settings_the_idle_delay_in_minutes_and_the_travel_switches(
     qapp: object, tmp_path: Path
 ) -> None:
     """Plan 126.4: Auto pull, Download new server tracks, Fetch, and the idle delay in minutes."""
     runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
     try:
-        workspace = workspace_of(runtime)
         window = window_of(runtime)
-        workspace.openSettings()
-        workspace.setSettingsPage(REMOTE_PAGE)
-        settle(runtime)
+        _open_tab(runtime, window, "sync")
 
         texts = visible_texts(window)
+        assert "Sync mode" in texts
+        assert find_item(window, "remoteGroupSync") is not None
         for expected in (
             "Auto pull",
             "Download new server tracks",
@@ -111,6 +115,55 @@ def test_sync_group_has_the_pull_settings_and_the_idle_delay_in_minutes(
         assert need_item(window, "remoteDownloadNew").property("checked") is False
         assert need_item(window, "remoteIdleDelay").property("value") == 2
         assert find_item(window, "remoteFetch") is not None
+        # Settings that travel (plan 126.7): one switch per synced setting, drawn in this tab.
+        assert find_item(window, "remoteGroupTravel") is not None
+        assert "Settings that travel" in texts
+        assert "Display name" in texts
+        assert "Loudness normalization" in texts
+    finally:
+        _shutdown(runtime)
+
+
+def test_the_four_tabs_come_in_order_and_share_one_backend(qapp: object, tmp_path: Path) -> None:
+    """The page is Connection, Playback, Sync, Backups after About, all with the same backend."""
+    runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
+    try:
+        window = window_of(runtime)
+        cast(Any, workspace_of(runtime)).pluginsView.openDetail(PLUGIN_ID)
+        settle(runtime)
+
+        keys = ("connection", "playback", "sync", "backups")
+        tabs = [need_item(window, f"settingsTab_plugin:remote.{key}") for key in keys]
+        xs = [tab.mapToScene(tab.position()).x() for tab in tabs]
+        assert xs == sorted(xs)
+
+        pages = plugin_ui_of(workspace_of(runtime)).settingsPagesFor(PLUGIN_ID)
+        assert [(page["key"], page["label"]) for page in pages] == [
+            (f"plugin:remote.{key}", label)
+            for key, label in zip(keys, ("Connection", "Playback", "Sync", "Backups"), strict=True)
+        ]
+        backends = [
+            plugin_ui_of(workspace_of(runtime)).settingsPageBackend(page["key"]) for page in pages
+        ]
+        assert backends[0] is not None
+        assert all(backend is backends[0] for backend in backends)
+    finally:
+        _shutdown(runtime)
+
+
+def test_the_sync_note_shows_until_the_first_match_is_done(qapp: object, tmp_path: Path) -> None:
+    runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
+    try:
+        window = window_of(runtime)
+        _open_tab(runtime, window, "sync")
+        assert need_item(window, "remoteSyncOff").isVisible() is True
+        assert any(text.startswith("Sync is off.") for text in visible_texts(window))
+
+        backend = need_item(window, "remoteSettingsSync").property("backend")
+        backend._context.settings.set(DONE_SETTING, "true")
+        backend.changed.emit()
+        settle(runtime)
+        assert need_item(window, "remoteSyncOff").isVisible() is False
     finally:
         _shutdown(runtime)
 
@@ -170,7 +223,7 @@ def test_the_folder_editor_asks_for_a_local_subfolder_before_the_server_one() ->
     The folder rows only show when this computer is connected to a server, so the window test
     cannot reach them; the editor is checked in its source, and its save in the backend below.
     """
-    text = (PLUGIN_DIR / "remote" / "ui" / "settings.qml").read_text(encoding="utf-8")
+    text = (PLUGIN_DIR / "remote" / "ui" / "settings_sync.qml").read_text(encoding="utf-8")
     assert text.index('objectName: "remoteLocalSubfolder"') < text.index(
         'objectName: "remoteSubfolder"'
     )
@@ -252,30 +305,18 @@ def test_revoke_and_delete_backup_ask_first_in_a_confirm_dialog(
     monkeypatch.setattr(settings_backend, "submit", _run_inline)
     runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
     try:
-        workspace = workspace_of(runtime)
         window = window_of(runtime)
-        workspace.openSettings()
-        workspace.setSettingsPage(REMOTE_PAGE)
-        settle(runtime)
-        backend = need_item(window, "remoteSettingsPage").property("backend")
+        _open_tab(runtime, window, "connection")
+        backend = need_item(window, "remoteSettingsConnection").property("backend")
         link = _ConnectedLink()
         backend._connection = link
-        backend._backup_rows = [
-            {
-                "backupId": "b1",
-                "when": "3 Nov 2026",
-                "kind": "Manual",
-                "device": "Desk PC",
-                "size": "2 MB",
-            }
-        ]
         backend.changed.emit()
         settle(runtime)
 
         tags = [item for item in find_items(window, "remoteDeviceCurrent") if item.isVisible()]
         assert [tag.property("text") for tag in tags] == ["This computer"], "one TagChip"
-        # The ConfirmDialog is a Popup: a QObject child of the page, drawn on the overlay.
-        page = need_item(window, "remoteSettingsPage")
+        # The ConfirmDialog is a Popup: a QObject child of the tab, drawn on the overlay.
+        page = need_item(window, "remoteSettingsConnection")
         dialog = page.findChild(QObject, "remoteConfirm")
         assert dialog is not None
         assert dialog.property("visible") is False
@@ -291,6 +332,24 @@ def test_revoke_and_delete_backup_ask_first_in_a_confirm_dialog(
         settle(runtime)
         _answer(window, runtime, "confirm")
         assert link.revoked == ["d2"]
+
+        # The backups are on their own tab; its own ConfirmDialog asks before a delete.
+        _open_tab(runtime, window, "backups")
+        backend._backup_rows = [
+            {
+                "backupId": "b1",
+                "when": "3 Nov 2026",
+                "kind": "Manual",
+                "device": "Desk PC",
+                "size": "2 MB",
+            }
+        ]
+        backend.changed.emit()
+        settle(runtime)
+        page = need_item(window, "remoteSettingsBackups")
+        dialog = page.findChild(QObject, "remoteConfirm")
+        assert dialog is not None
+        assert dialog.property("visible") is False
 
         press(need_item(window, "remoteDeleteBackup"))
         settle(runtime)

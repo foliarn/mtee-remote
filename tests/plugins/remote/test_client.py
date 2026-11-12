@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import socket
 from collections.abc import Callable
+from pathlib import Path
 
 import pytest
 from mtee.plugins.remote.client import (  # pyright: ignore[reportMissingImports]
@@ -17,6 +18,7 @@ from mtee.plugins.remote.client import (  # pyright: ignore[reportMissingImports
     normalize_base_url,
 )
 from tests.plugins.remote.conftest import RemoteServer, free_port
+from tests.plugins.remote.helpers import new_root, signed_in, upload_file
 
 
 def _login(server: RemoteServer, device_name: str) -> tuple[str, str]:
@@ -190,3 +192,24 @@ def test_abort_also_closes_the_kept_connections(remote_server: RemoteServer) -> 
     assert client._idle == {}
     assert client.devices(), "a later call opens a new connection"
     client.logout()
+
+
+def test_items_page_returns_the_items_the_cursor_and_the_journal_seq(
+    remote_server: RemoteServer,
+    make_user: Callable[[], tuple[str, str]],
+    tmp_path: Path,
+) -> None:
+    username, password = make_user()
+    source = tmp_path / "a.mp3"
+    source.write_bytes(b"not really audio")
+    with signed_in(remote_server, username, password) as client:
+        root_id = new_root(client)
+        upload_file(client, root_id, "a.mp3", source)
+        page = client.items_page(limit=1000)
+        assert [item["relative_path"] for item in page.items] == ["a.mp3"]
+        assert page.next is None
+        assert isinstance(page.seq, int) and page.seq > 0
+
+        items, next_cursor = client.items(limit=1000)
+        assert [item["relative_path"] for item in items] == ["a.mp3"]
+        assert next_cursor is None

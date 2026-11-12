@@ -397,6 +397,27 @@ def test_download_puts_the_file_in_its_folder_under_the_same_track_id(
     assert item_id not in computer.available_sources()
 
 
+def test_download_without_a_mapping_says_what_to_set_up_and_moves_nothing(
+    computer: Computer, sources: dict[str, Path]
+) -> None:
+    upload_file(computer.peer, computer.root_id, "Album/unmapped.flac", sources["long"])
+    wait_hashed(computer.client, computer.root_id)
+    computer.fetch()
+    track_id, _ = server_only_of(computer, "Album/unmapped.flac")
+    computer.store.remove_mapping(str(computer.local))
+
+    text = download_tracks(
+        computer.context, computer.store, computer.client, fake_job(), [track_id]
+    )
+
+    assert text == (
+        "Nothing was downloaded. Set up sync for this server folder first "
+        "(Plugins > MTEE Remote, Sync tab)."
+    )
+    assert not (computer.local / "Album" / "unmapped.flac").exists()
+    assert ("attach", track_id, computer.local / "Album") not in files_of(computer).calls
+
+
 def test_a_cached_copy_is_reused_without_a_second_download(
     computer: Computer, sources: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:

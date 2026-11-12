@@ -108,6 +108,18 @@ class ChangePage:
 
 
 @dataclass(frozen=True)
+class ItemPage:
+    """One page of the present items; ``seq`` is the caller's newest journal change, or None.
+
+    ``seq`` is None when the server does not send it (an older server).
+    """
+
+    items: list[dict[str, Any]]
+    next: str | None
+    seq: int | None
+
+
+@dataclass(frozen=True)
 class PlayEventPage:
     """One page of the play events; each has ``seq``, ``event_id``, ``device_id``, ``payload``."""
 
@@ -351,6 +363,21 @@ class RemoteClient:
         ``root_id`` and ``prefix`` filter the page as the server does: ``prefix`` keeps the paths
         that start with it (end it with ``/`` for a folder).
         """
+        page = self.items_page(after, limit, root_id=root_id, prefix=prefix)
+        return page.items, page.next
+
+    def items_page(
+        self,
+        after: str | None = None,
+        limit: int = 1000,
+        *,
+        root_id: str | None = None,
+        prefix: str | None = None,
+    ) -> ItemPage:
+        """Return one page of the present items, with the server's ``seq`` (None: not sent).
+
+        The filters are those of ``items``.
+        """
         query: dict[str, str] = {"limit": str(limit)}
         if after is not None:
             query["after"] = after
@@ -364,7 +391,10 @@ class RemoteClient:
         next_cursor = parsed.get("next")
         if next_cursor is not None and not isinstance(next_cursor, str):
             raise ApiError(status, "bad_response", _UNREADABLE)
-        return items, next_cursor
+        seq = parsed.get("seq")
+        if not (isinstance(seq, int) and not isinstance(seq, bool) and seq >= 0):
+            seq = None
+        return ItemPage(items=items, next=next_cursor, seq=seq)
 
     def all_items(
         self, *, root_id: str | None = None, prefix: str | None = None

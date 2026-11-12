@@ -23,6 +23,7 @@ from mtee.plugins.remote.conflicts import (  # pyright: ignore[reportMissingImpo
     ConflictWork,
 )
 from mtee.plugins.remote.fetch import fetch_once  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.push import (  # pyright: ignore[reportMissingImports]
     detect_changes,
     pending_count,
@@ -109,6 +110,8 @@ def pair(tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser) -> It
             context, stub = make_sync_context(folder, library, new_device_id())
             store = RemoteStore(context)
             store.save_mapping(FolderMapping(str(local), root_id, ""))
+            # Records and track data are synced only once the sync is set up (plan 140).
+            context.settings.set(DONE_SETTING, "true")
             devices.append(
                 SyncDevice(
                     context=context,

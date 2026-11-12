@@ -1,7 +1,9 @@
 """The fetch: the changes of the other devices, read from the server and applied here (plan 126.4).
 
 ``fetch_once`` reads the change journal of the server from this device's cursor, page by page, and
-applies each entry that concerns an item under a mapped server folder. Every handler is idempotent.
+applies each entry. An item under a mapped server folder is linked, downloaded or replaced as the
+sync settings say; an item outside every mapping (or with no mapping at all) is listed as a server
+only track, with no download and no link. Every handler is idempotent.
 An entry caused by this device's own push changes nothing: a push links the item when it commits,
 so the link already has the revision, the path or the SHA-256 that the entry reports.
 
@@ -33,6 +35,7 @@ from mtee.domain.jobs import JobCancelledError
 from mtee.plugins.api import JobContext, LibraryTrack, PluginContext
 
 from .client import ApiError, NetworkError, RemoteClient
+from .first_match import sync_is_set_up
 from .hashing import FileHashes, hash_tracks
 from .push import CONFLICT_OPEN
 from .records import pull_records
@@ -133,15 +136,13 @@ def fetch_once(
     """Read the server's changes from the cursor and apply them; return what was done.
 
     ``wait`` (seconds) makes the first request a long poll: it returns when a change comes, or when
-    the wait ends with none. Runs on a job thread. Mappings are required; without one nothing is
-    read, so that the changes are applied once a folder is mapped.
+    the wait ends with none. Runs on a job thread. The records are pulled only once the sync is set
+    up (the first match is done); the server's items are listed with or without a mapping.
     """
     result = FetchResult()
     if wait > 0:
         client.changes(since=_cursor(store, client), limit=1, wait=wait)
     mappings = store.mappings()
-    if not mappings:
-        return result
     with _FETCH_LOCK:
         state = _Pass(context, store, client, job, mappings, download_new(context), result)
         cursor = _cursor(store, client)
@@ -160,7 +161,7 @@ def fetch_once(
                 break
         result.linked += link_pending_imports(context, store, job)
         refresh_server_only(context, store)
-        if state.record_kinds or state.record_items:
+        if (state.record_kinds or state.record_items) and sync_is_set_up(context):
             pull_records(
                 context,
                 store,
@@ -286,9 +287,6 @@ def _arrived(state: _Pass, item_id: str, payload: dict[str, Any]) -> None:
             state.context, state.store, item_id, str(row["relative_path"]), row["metadata_json"]
         )
         return
-    root = payload.get("root_id")
-    if isinstance(root, str) and not any(m.server_root_id == root for m in state.mappings):
-        return
     item = _get(state, item_id)
     if item is not None:
         _arrive(state, item)
@@ -343,9 +341,6 @@ def _moved(state: _Pass, item_id: str, payload: dict[str, Any]) -> None:
         _move_linked(state, link, location, item)
         return
     if server_item_row(state.store.connection(), item_id) is not None:
-        if location is None:
-            _drop_known(state, item_id)
-            return
         _refresh_known(state, item)
         return
     _arrive(state, item)
@@ -379,6 +374,17 @@ def _arrive(state: _Pass, item: dict[str, Any]) -> None:
         return  # the server is still hashing it: its metadata entry brings it back here
     location = _location(state.mappings, str(item["root_id"]), str(item["relative_path"]))
     if location is None:
+        # Outside every mapping: listed as a server only track; no download and no link.
+        remember_item(state.store, item)
+        show_as_server_only(
+            state.context,
+            state.store,
+            str(item["item_id"]),
+            str(item["relative_path"]),
+            server_row(item).metadata_json,
+        )
+        state.result.server_only += 1
+        _log(state, f"New on the server: {item['relative_path']} (server only).")
         return
     mapping, inside = location
     local = _local_at(state, mapping, inside)

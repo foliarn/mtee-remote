@@ -65,10 +65,7 @@ REASON_KEY_TAKEN = "its server copy is already known under another track"
 _CHUNK = 400
 _NOT_CONNECTED = "Connect to MTEE Remote first. Nothing was moved."
 _PREPARING = "The server is still preparing this track; try again later."
-_NO_FOLDER = (
-    "No folder of this computer is linked with the server folder of this track. Link it in "
-    "Settings > Remote."
-)
+_NO_FOLDER = "Set up sync for this server folder first (Plugins > MTEE Remote, Sync tab)."
 
 
 class OffloadError(Exception):

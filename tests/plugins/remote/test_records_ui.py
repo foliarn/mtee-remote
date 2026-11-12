@@ -26,10 +26,17 @@ def test_the_settings_and_conflict_qml_compile_in_the_application(
     try:
         window_of(runtime)
         errors: dict[str, list[str]] = {}
-        for name in ("settings.qml", "conflict.qml"):
+        names = (
+            "settings_connection.qml",
+            "settings_playback.qml",
+            "settings_sync.qml",
+            "settings_backups.qml",
+            "conflict.qml",
+        )
+        for name in names:
             component = QQmlComponent(runtime.engine, QUrl.fromLocalFile(str(UI_DIR / name)))
             errors[name] = [error.toString() for error in component.errors()]
             component.deleteLater()
-        assert errors == {"settings.qml": [], "conflict.qml": []}
+        assert errors == {name: [] for name in names}
     finally:
         _shutdown(runtime)

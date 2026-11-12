@@ -1,4 +1,4 @@
-"""Settings > Remote: the Playback group in the real window (plans 127.5 and 127.6).
+"""The Playback tab of the plugin page, in the real window (plans 127.5 and 127.6).
 
 The group shows the quality of a server track on this computer (Original by default), the cache
 size in GB and the Clear cache button with the size of the cache. It is drawn with or without a
@@ -8,8 +8,10 @@ connection, since the cache is on this computer.
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any, cast
 
 from tests.helpers.ui_plugin import (
+    click,
     find_item,
     need_item,
     settle,
@@ -22,8 +24,6 @@ from tests.plugins.remote.conftest import PLUGIN_DIR
 
 from mtee.app import _shutdown
 
-REMOTE_PAGE = "plugin:remote.remote"
-
 
 def test_playback_group_has_the_quality_levels_the_cache_size_and_clear_cache(
     qapp: object, tmp_path: Path
@@ -32,8 +32,10 @@ def test_playback_group_has_the_quality_levels_the_cache_size_and_clear_cache(
     try:
         workspace = workspace_of(runtime)
         window = window_of(runtime)
-        workspace.openSettings()
-        workspace.setSettingsPage(REMOTE_PAGE)
+        # The Playback tab of the plugin's page (plan 138.5).
+        cast(Any, workspace).pluginsView.openDetail("remote")
+        settle(runtime)
+        click(window, need_item(window, "settingsTab_plugin:remote.playback"))
         settle(runtime)
 
         texts = visible_texts(window)

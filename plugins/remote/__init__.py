@@ -1,11 +1,12 @@
 """The remote plugin: the connection to MTEE Remote (plans 126.1 to 126.4).
 
-The factory builds the connection, its Settings > Remote page, its status item and the first-match
-dialog, and checks a saved connection in a job. The first match runs when the connection is made
-and no match has been done yet, and on demand from the Folders group. Once matched, the push runs
-from the computer to the server, and the fetch (on Fetch, or the Auto pull loop) brings the changes
-of the other devices in. Server-only tracks are track sources, played after a download. The delete
-choices and the track menu actions (Free up space, Download) are in ``offload`` (plan 126.5).
+The factory builds the connection, its plugin page with four tabs, its status item and the
+first-match dialog, and checks a saved connection in a job. The first match runs on demand from the
+Sync tab, never on connect; the server's songs are listed from the connection. Once sync is set up,
+the push runs from the computer to the server, and the fetch (on Fetch, or the Auto pull loop)
+brings the changes of the other devices in. Server-only tracks are track sources, played streamed
+or from the cache. The delete choices and the track menu actions (Free up space, Download) are in
+``offload`` (plan 126.5).
 Nothing else runs until the plugin is switched on and MTEE restarts.
 """
 
@@ -33,6 +34,7 @@ from mtee.plugins.api import (
 
 from .activity import RemoteActivity
 from .availability import AvailabilityAnswers, availability_column, availability_status
+from .catalog import CatalogReader
 from .conflicts import LIST_TAB_KIND, TAB_KIND, ConflictFeature
 from .connection import ConnectionManager
 from .engine import SyncEngine
@@ -47,7 +49,6 @@ from .ui.first_match_backend import FirstMatchBackend
 from .ui.settings_backend import SettingsBackend
 
 HERE = Path(__file__).parent
-PAGE_QML = HERE / "ui" / "settings.qml"
 DIALOG_QML = HERE / "ui" / "first_match.qml"
 CONFLICT_QML = HERE / "ui" / "conflict.qml"
 CONFLICT_LIST_QML = HERE / "ui" / "conflict_list.qml"
@@ -69,9 +70,12 @@ class RemoteService:
         self._first_match = FirstMatchController(context, self._connection, self._first_backend)
         self._engine = SyncEngine(context, self._connection)
         self._backend = SettingsBackend(context, self._connection, self._first_match, self._engine)
-        self._connection.stateChanged.connect(self._first_match.on_state)
         self._connection.stateChanged.connect(self._engine.on_state)
         store = RemoteStore(context)
+        # The server's catalog (plan 140): read at each connection, forgotten at a sign-out.
+        self._catalog = CatalogReader(context, store, self._connection)
+        self._connection.stateChanged.connect(self._catalog.on_state)
+        self._connection.signedOut.connect(self._catalog.forget)
         self._server_tracks = ServerTracks(context, store, self._connection)
         offload = OffloadService(context, store, self._connection)
         # The conflicts (plan 126.6): the bell group, their tab, and the status item's count.
@@ -85,6 +89,8 @@ class RemoteService:
         self._connection.set_open_conflicts(self._conflicts.open_count)
         # The global choice of the first-match summary settles the same-audio pairs (plan 129.3).
         self._first_match.set_settle(self._conflicts.settle)
+        # Once sync is set up, the Remote window, the Explorer and the settings read again.
+        self._first_match.set_on_set_up(self._engine.changed.emit)
         # A setting that travels, changed by the person or another plugin, is sent on the next pass.
         self._unsubscribe_settings = _watch_synced_settings(context, self._engine)
         self._conflict_backend = ConflictBackend(self._conflicts)
@@ -98,12 +104,26 @@ class RemoteService:
         self._folders = ServerFolders(context, store)
         self._engine.changed.connect(self._activity.refresh)
         self._engine.changed.connect(self._folders.refresh)
+        self._catalog.add_listener(self._folders.refresh)
+        self._catalog.add_listener(self._activity.refresh)
         self._conflicts.changed.connect(
             lambda _conflict_id: context.run_on_gui(self._activity.refresh)
         )
         self._connection.stateChanged.connect(lambda _state: self._activity.refresh())
         self._contributions: list[Contribution] = [
-            SettingsPage("remote", "Remote", PAGE_QML, backend=self._backend),
+            SettingsPage(
+                "connection",
+                "Connection",
+                HERE / "ui" / "settings_connection.qml",
+                backend=self._backend,
+            ),
+            SettingsPage(
+                "playback", "Playback", HERE / "ui" / "settings_playback.qml", backend=self._backend
+            ),
+            SettingsPage("sync", "Sync", HERE / "ui" / "settings_sync.qml", backend=self._backend),
+            SettingsPage(
+                "backups", "Backups", HERE / "ui" / "settings_backups.qml", backend=self._backend
+            ),
             StatusItem("connection", "cloud-off", on_click=self._open_first_conflict),
             PluginDialog(DIALOG_ID, DIALOG_QML, backend=self._first_backend, width=640),
             LibraryScanned(self._on_library_scanned),
@@ -164,6 +184,7 @@ class RemoteService:
             self._unsubscribe_settings()
         self._engine.shutdown()
         self._first_match.shutdown()
+        self._catalog.shutdown()
         self._connection.shutdown()
 
 

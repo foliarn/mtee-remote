@@ -1,7 +1,8 @@
-"""Explorer > Server: the server's folders of the mapped folders, and their tracks (plan 126.9).
+"""Explorer > Server: the server's roots and folders, and their tracks (plan 126.9).
 
-The section is a ``SidebarSection`` of the Explorer. Its rows are the folders of each mapped server
-folder: a group row per folder, with its depth and the number of tracks below it (``count``). A
+The section is a ``SidebarSection`` of the Explorer. Its rows are the server roots, each with its
+folders below: a group row per folder, with its depth and the number of tracks below it (``count``).
+Every server item is listed, mapped to a folder of this computer or not (plan 140). A
 click on a folder's name opens a ``remote.folder`` tab with the tracks directly in that folder; its
 chevron folds it, and ``on_fold`` remembers the fold state. A linked track plays its local file; a
 server-only track plays through its track source (the ``TrackSource`` of the plugin, which
@@ -36,13 +37,15 @@ from mtee.plugins.api import (
 )
 
 from .sources import source_track_of
-from .store import FolderMapping, RemoteStore
+from .store import RemoteStore
 from .tasks import submit
 
 TAB_KIND = "remote.folder"
 SECTION_ID = "server"
 SECTION_TITLE = "Server"
 FOLDS_KEY = "explorer_folds"
+# The server roots and their names, stored by the catalog read: {"roots": {root_id: name}}.
+ROOTS_KEY = "server_roots"
 LARGE_LIBRARY = 2000
 _UNNAMED = "Server library"
 
@@ -173,37 +176,34 @@ class ServerFolders:
 
     # -- internals -------------------------------------------------------------------------
     def _rows(self) -> list[dict[str, Any]]:
-        """The tree of every mapped folder: a mapping's folder first, then the folders below it."""
-        mappings = self._store.mappings()
-        if not mappings:
-            return []
+        """The tree of every server root: a top row per root (its name), then its folders.
+
+        Every server item is listed, mapped or not; the mappings only decide what the sync does.
+        Roots are sorted by name, and the folders of a root by path.
+        """
         folded = self._state()
-        items = self._all_items()
+        names = self._root_names()
+        counts: Counter[tuple[str, tuple[str, ...]]] = Counter()
+        for root_id, dirs in self._all_items():
+            for depth in range(len(dirs) + 1):
+                counts[(root_id, dirs[:depth])] += 1
+        roots = sorted(
+            {root_id for root_id, _ in counts},
+            key=lambda root_id: (names.get(root_id, _UNNAMED).casefold(), root_id),
+        )
         rows: list[dict[str, Any]] = []
-        emitted: set[str] = set()
-        # A mapping inside another one is listed under it, once: the outer mapping goes first.
-        for mapping in sorted(mappings, key=lambda found: len(_segments(found.server_subpath))):
-            top = _segments(mapping.server_subpath)
-            counts: Counter[tuple[str, tuple[str, ...]]] = Counter()
-            for root_id, dirs in items:
-                if root_id != mapping.server_root_id or dirs[: len(top)] != top:
-                    continue
-                for depth in range(len(top), len(dirs) + 1):
-                    counts[(root_id, dirs[:depth])] += 1
-            keys = sorted(set(counts) | {(mapping.server_root_id, top)})
-            for root_id, folder in keys:
+        for root_id in roots:
+            folders = sorted(folder for found, folder in counts if found == root_id)
+            for folder in folders:
                 ref = _ref(root_id, folder)
-                if ref in emitted:
-                    continue
-                emitted.add(ref)
                 rows.append(
                     {
                         "id": ref,
-                        "name": folder[-1] if folder else _local_name(mapping),
-                        "depth": len(folder) - len(top),
+                        "name": folder[-1] if folder else names.get(root_id, _UNNAMED),
+                        "depth": len(folder),
                         "kind": "group",
                         "expanded": not folded.get(ref, False),
-                        "count": f"{counts.get((root_id, folder), 0):,}",
+                        "count": f"{counts[(root_id, folder)]:,}",
                     }
                 )
         return rows
@@ -213,6 +213,14 @@ class ServerFolders:
             "SELECT root_id, relative_path FROM remote_server_items"
         )
         return [(str(row["root_id"]), _dirs(str(row["relative_path"]))) for row in found.fetchall()]
+
+    def _root_names(self) -> dict[str, str]:
+        """The names of the server roots, as the sync stored them at the last connection."""
+        raw = self._context.settings.get_json(ROOTS_KEY, None)
+        roots = raw.get("roots") if isinstance(raw, dict) else None
+        if not isinstance(roots, dict):
+            return {}
+        return {str(key): str(value) for key, value in roots.items() if value}
 
     def _direct(self, ref: str) -> list[_Item]:
         root_id, folder = _split(ref)
@@ -239,10 +247,7 @@ class ServerFolders:
         root_id, folder = _split(ref)
         if folder:
             return folder[-1]
-        for mapping in self._store.mappings():
-            if mapping.server_root_id == root_id:
-                return _local_name(mapping)
-        return _UNNAMED
+        return self._root_names().get(root_id, _UNNAMED)
 
     def _state(self) -> dict[str, bool]:
         """The stored fold state of the folders that are folded (True) or unfolded (False)."""
@@ -261,10 +266,6 @@ def _metadata(text: str | None) -> dict[str, Any] | None:
     except ValueError:
         return None
     return value if isinstance(value, dict) else None
-
-
-def _local_name(mapping: FolderMapping) -> str:
-    return mapping.local_folder.name or _UNNAMED
 
 
 def _segments(text: str) -> tuple[str, ...]:

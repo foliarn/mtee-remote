@@ -74,6 +74,8 @@ class ConnectionManager(QObject):
     # The new state, one of STATES.
     stateChanged = Signal(str)  # noqa: N815
     changed = Signal()  # something the settings page shows has changed
+    # Emitted after an explicit Disconnect has finished (not when the link goes offline).
+    signedOut = Signal()  # noqa: N815
 
     def __init__(self, context: PluginContext) -> None:
         super().__init__()
@@ -219,6 +221,7 @@ class ConnectionManager(QObject):
         if token is None:
             self._clear_settings()
             self._set_state("disconnected", NOT_CONNECTED)
+            self.signedOut.emit()
             return
         url = self._server_url
         data_dir = self._context.data_dir
@@ -312,6 +315,7 @@ class ConnectionManager(QObject):
         self._forget_session()
         self._clear_settings()
         self._set_state("disconnected", NOT_CONNECTED)
+        self.signedOut.emit()
 
     def _on_check(self, check: _Check | None, error: BaseException | None) -> None:
         if error is not None:

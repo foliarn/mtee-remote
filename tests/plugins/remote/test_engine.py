@@ -195,7 +195,7 @@ def test_no_pass_runs_before_the_first_match(qtbot: QtBot, device: Device) -> No
 
     assert not device.engine.busy
     assert device.items() == []
-    assert device.notices == ["Finish the first match first, in Settings > Remote."]
+    assert device.notices == ["Finish the first match first, in Plugins > MTEE Remote, Sync tab."]
 
 
 def test_a_failed_operation_waits_until_retry_sends_it(qtbot: QtBot, device: Device) -> None:

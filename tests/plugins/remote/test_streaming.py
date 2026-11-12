@@ -247,6 +247,8 @@ def test_a_server_only_track_gets_the_loudness_measured_by_mtee(
     )
     store = RemoteStore(context)
     store.save_mapping(FolderMapping(str(local), computer.root_id, ""))
+    # The track data of another device is pulled only once the sync is set up (plan 140).
+    context.settings.set("first_match_done", "true")
     upload_file(computer.peer, computer.root_id, "Loud/measured.flac", sources["short"])
     wait_hashed(computer.client, computer.root_id)
     fetch_once(context, store, computer.client, fake_job())

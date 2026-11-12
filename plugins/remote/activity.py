@@ -42,6 +42,7 @@ from mtee.plugins.api import (
 from .backups import backup_rows
 from .conflicts import MORE_ID, ConflictFeature
 from .engine import CONNECTED, MANUAL, SyncEngine, SyncLink, sync_mode
+from .first_match import sync_is_set_up
 from .push import BLOCKED, PENDING, failed_count
 from .store import RemoteStore
 from .tasks import submit
@@ -63,7 +64,12 @@ VERBS = {"upload": "Upload", "replace": "Replace", "move": "Move"}
 UP_TO_DATE = "Everything is up to date"
 SHOWN_CHANGES = 50
 MORE_CHANGES_ID = "more_changes"
-NOT_CONNECTED_FOOT = ("Not connected.", "Connect in Settings > Remote.")
+NOT_CONNECTED_FOOT = ("Not connected.", "Connect: Plugins > MTEE Remote.")
+SYNC_OFF_FOOT = "Sync is off"
+SYNC_OFF_ROW = {
+    "id": "sync-off",
+    "name": "Sync is off. Set it up in Plugins > MTEE Remote, Sync tab.",
+}
 WARNING_STATES = ("offline", "error")
 
 
@@ -195,6 +201,16 @@ class RemoteActivity:
         )
         return int(row["n"])
 
+    def _server_songs(self) -> str:
+        """The server library's song count, as the foot writes it: ``1 song``, ``1,204 songs``."""
+        row = (
+            self._store.connection()
+            .execute("SELECT COUNT(*) AS n FROM remote_server_items")
+            .fetchone()
+        )
+        count = int(row["n"])
+        return f"{count:,} {'song' if count == 1 else 'songs'}"
+
     def _attention(self) -> int:
         """The activity badge: the open conflicts and the blocked operations."""
         return self._conflicts.open_count() + self._blocked()
@@ -235,6 +251,8 @@ class RemoteActivity:
             (*QUEUE_STATES, SHOWN_CHANGES),
         ).fetchall()
         if not found:
+            if not sync_is_set_up(self._context):
+                return [dict(SYNC_OFF_ROW)]
             return [{"id": "up_to_date", "name": UP_TO_DATE, "icon": "check", "tone": "secondary"}]
         total = int(
             conn.execute(
@@ -258,14 +276,21 @@ class RemoteActivity:
     def _foot_rows(self) -> list[dict[str, Any]]:
         """The connection line, then the mode and what waits (the foot of the pane).
 
-        Not connected, the foot says where to connect instead of the mode. The lines stay short:
-        the dock is 220 px wide at least, and a longer line is elided.
+        Not connected, the foot says where to connect instead of the mode. With sync not set up,
+        the foot names the server library (its song count) and says that sync is off. The lines
+        stay short: the dock is 220 px wide at least, and a longer line is elided.
         """
         state = self._link.state
         if state == "disconnected":
             return [{"text": text, "tone": "muted"} for text in NOT_CONNECTED_FOOT]
         tone = "warning" if state in WARNING_STATES else "secondary"
         connection = {"text": self._link.state_text or state.capitalize(), "tone": tone}
+        if not sync_is_set_up(self._context):
+            return [
+                connection,
+                {"text": f"Server library · {self._server_songs()}", "tone": "muted"},
+                {"text": SYNC_OFF_FOOT, "tone": "muted"},
+            ]
         queued = self._queued()
         if self._is_manual():
             mode = f"Manual sync · {queued:,} to apply" if queued else "Manual sync"

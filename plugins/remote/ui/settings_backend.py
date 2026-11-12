@@ -1,4 +1,4 @@
-"""What the Settings > Remote page reads and calls: a ``QObject`` over the connection manager.
+"""What the plugin's settings pages read and call: a ``QObject`` over the connection manager.
 
 The page only shows and asks; the rules live in ``connection.py``, ``folders.py`` and
 ``first_match.py``. Server reads and writes run in jobs (``tasks.submit``). QML names are camel
@@ -41,7 +41,7 @@ from ..engine import (
     sync_mode,
 )
 from ..fetch import download_new, set_download_new
-from ..first_match import REF_COMPARE, FirstMatchController
+from ..first_match import DONE_SETTING, REF_COMPARE, FirstMatchController
 from ..folders import (
     checked_local_subpath,
     clean_subpath,
@@ -239,6 +239,11 @@ class SettingsBackend(QObject):
     @Property(int, notify=changed)
     def pendingCount(self) -> int:  # noqa: N802
         return self._engine.pending
+
+    @Property(bool, notify=changed)
+    def syncSetUp(self) -> bool:  # noqa: N802
+        """True once the first match is done; until then the sync is off."""
+        return self._context.settings.get(DONE_SETTING, "") == "true"
 
     @Property(bool, notify=changed)
     def autoPull(self) -> bool:  # noqa: N802
