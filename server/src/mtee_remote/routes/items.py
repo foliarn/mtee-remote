@@ -72,7 +72,9 @@ async def list_items(request: Request) -> JSONResponse:
     paths that start with that text (plain prefix: `rock` also matches `rockabilly/x.mp3`;
     add a trailing `/` for a folder). Paging is keyset: `next` is an opaque cursor, to be
     sent back as `after`; it is null on the last page. A cursor stays valid when items are
-    added, moved or removed between pages.
+    added, moved or removed between pages. `seq` is the newest journal change of the caller
+    when the page was read; a client that reads every page and then reads the journal
+    (`/api/v1/changes?since=`) from the `seq` of its first page misses no change.
     """
     context = auth(request)
     limit = _limit(request)
@@ -83,6 +85,13 @@ async def list_items(request: Request) -> JSONResponse:
     db = request.app.state.db
 
     def work() -> dict[str, Any]:
+        head = (
+            db.conn()
+            .execute(
+                "SELECT COALESCE(MAX(seq), 0) FROM journal WHERE user_id = ?", (context.user_id,)
+            )
+            .fetchone()[0]
+        )
         sql = f"SELECT {store.ITEM_COLUMNS} FROM items WHERE user_id = ? AND state = 'present'"
         args: list[Any] = [context.user_id]
         if root_id is not None:
@@ -108,7 +117,7 @@ async def list_items(request: Request) -> JSONResponse:
             db.conn(), context.user_id, [row["item_id"] for row in page]
         )
         public = [store.item_public(row, loudness.get(row["item_id"])) for row in page]
-        return {"items": public, "next": next_cursor}
+        return {"items": public, "next": next_cursor, "seq": int(head)}
 
     return json_ok(await anyio.to_thread.run_sync(work))
 

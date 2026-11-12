@@ -193,10 +193,8 @@ def test_items_paging_and_filters(
     assert len(only_first["items"]) == 4
     by_prefix = client.get(f"/api/v1/items?root_id={first}&prefix=sub/", headers=alice["headers"])
     assert [i["relative_path"] for i in by_prefix.json()["items"]] == ["sub/c.mp3", "sub/d.mp3"]
-    assert client.get("/api/v1/items?prefix=nothing", headers=alice["headers"]).json() == {
-        "items": [],
-        "next": None,
-    }
+    nothing = client.get("/api/v1/items?prefix=nothing", headers=alice["headers"]).json()
+    assert (nothing["items"], nothing["next"]) == ([], None)
 
 
 def test_prefix_treats_wildcards_literally(
@@ -295,3 +293,42 @@ def test_stop_joins_the_threads(tmp_path: Path) -> None:
         threads = list(library._threads)  # pyright: ignore[reportPrivateUsage]
         assert all(t.is_alive() for t in threads)
     assert not any(t.is_alive() for t in threads)
+
+
+def journal_head(app: Starlette, user: dict[str, Any]) -> int:
+    row = (
+        app.state.db.conn()
+        .execute("SELECT COALESCE(MAX(seq), 0) FROM journal WHERE user_id = ?", (user["user_id"],))
+        .fetchone()
+    )
+    return int(row[0])
+
+
+def test_a_page_carries_the_journal_head(
+    client: TestClient, app: Starlette, alice: dict[str, Any]
+) -> None:
+    page = client.get("/api/v1/items", headers=alice["headers"]).json()
+    assert page["seq"] == journal_head(app, alice)
+
+
+def test_seq_follows_an_added_item(
+    client: TestClient, app: Starlette, alice: dict[str, Any]
+) -> None:
+    before = client.get("/api/v1/items", headers=alice["headers"]).json()["seq"]
+    fill(app, alice, "grow", ["a.mp3"])
+    after = client.get("/api/v1/items", headers=alice["headers"]).json()["seq"]
+    assert after > before
+    assert after == journal_head(app, alice)
+
+
+def test_every_page_carries_the_same_seq(
+    client: TestClient, app: Starlette, alice: dict[str, Any]
+) -> None:
+    fill(app, alice, "pages", ["a.mp3", "b.mp3"])
+    first = client.get("/api/v1/items?limit=1", headers=alice["headers"]).json()
+    second = client.get(
+        f"/api/v1/items?limit=1&after={first['next']}", headers=alice["headers"]
+    ).json()
+    assert first["next"] is not None and second["next"] is None
+    assert isinstance(first["seq"], int) and isinstance(second["seq"], int)
+    assert first["seq"] == second["seq"] == journal_head(app, alice)
