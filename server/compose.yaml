@@ -24,6 +24,8 @@ services:
       MTEE_REMOTE_TRUSTED_PROXIES: ${TRUSTED_PROXIES:-127.0.0.1}
       # Seconds between two automatic scans of the libraries; 0 scans only when asked.
       MTEE_REMOTE_SCAN_INTERVAL: ${SCAN_INTERVAL:-0}
+      # 1 (default): rescan a root when its folders change on disk; 0: only on request or on the interval.
+      MTEE_REMOTE_WATCH: ${WATCH:-1}
     volumes:
       # Database, backups and upload parts. The folder must be owned by UID:GID.
       - ${DATA_DIR:-./data}:/data

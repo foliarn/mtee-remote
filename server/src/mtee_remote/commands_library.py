@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -95,6 +96,37 @@ def _adopt(settings: Settings, db: Database, args: argparse.Namespace) -> int:
     print(
         f"Adopted {name}: {result.added} audio files found. "
         "Their hashes are computed by the running server."
+    )
+    return 0
+
+
+def reread_metadata(args: argparse.Namespace) -> int:
+    """`admin reread-metadata [--all]`: read the tags again where the stored snapshot is bad.
+
+    Prints one JSON object: `{"checked", "updated", "still_unreadable"}`. On a refusal it prints
+    `{"error": "<sentence>"}` and returns 1, as the other admin commands do.
+    """
+    try:
+        settings, db = _open()
+    except _CommandError as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        return 1
+    try:
+        result = scanner.reread_metadata(db, settings, everything=bool(args.all))
+    except (OSError, ApiError) as error:
+        print(json.dumps({"error": f"The metadata could not be read again: {error}"}))
+        return 1
+    finally:
+        db.close()
+    print(
+        json.dumps(
+            {
+                "checked": result.checked,
+                "updated": result.updated,
+                "still_unreadable": result.still_unreadable,
+            },
+            sort_keys=True,
+        )
     )
     return 0
 

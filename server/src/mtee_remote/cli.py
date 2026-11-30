@@ -64,8 +64,27 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=commands_library.scan)
 
     commands_admin.add_parsers(commands)
+    _add_admin_reread(commands.choices["admin"])
 
     return parser
+
+
+def _add_admin_reread(admin: argparse.ArgumentParser) -> None:
+    """Register `admin reread-metadata` under the `admin` parser (its commands live elsewhere)."""
+    for action in admin._actions:
+        if isinstance(action, argparse._SubParsersAction):
+            p = action.add_parser(
+                "reread-metadata",
+                help="read the tags again where the stored snapshot is missing or unreadable",
+            )
+            p.add_argument(
+                "--all",
+                action="store_true",
+                help="read the tags of every item, not only the bad ones",
+            )
+            p.set_defaults(func=commands_library.reread_metadata)
+            return
+    raise RuntimeError("The admin command has no subcommands.")
 
 
 def main(argv: list[str] | None = None) -> int:

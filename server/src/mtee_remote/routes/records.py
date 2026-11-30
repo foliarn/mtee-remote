@@ -1,4 +1,4 @@
-"""Records routes: play log, playlists, track data and synced settings (milestone 126.7).
+"""Records routes: play log, playlists, track data, synced settings (milestone 126.7) and likes.
 
 The rules live in `mtee_remote/records.py`. Every route works on the caller's own records.
 """
@@ -172,6 +172,36 @@ async def put_settings(request: Request) -> JSONResponse:
     return json_ok({"settings": await anyio.to_thread.run_sync(work)})
 
 
+async def get_likes(request: Request) -> JSONResponse:
+    """`GET /api/v1/records/likes`: the liked items of the account with the set's revision."""
+    context = auth(request)
+    db: Database = request.app.state.db
+
+    def work() -> dict[str, Any]:
+        return records.get_likes(db, context.user_id)
+
+    return json_ok(await anyio.to_thread.run_sync(work))
+
+
+async def put_likes(request: Request) -> JSONResponse:
+    """`PUT /api/v1/records/likes` `{base_revision?, add, remove}`: merge the likes."""
+    context = auth(request)
+    body = await read_json(request)
+    base_revision = get_int(body, "base_revision", required=False, minimum=0)
+    db: Database = request.app.state.db
+
+    def work() -> dict[str, Any]:
+        return records.put_likes(
+            db,
+            context.user_id,
+            base_revision=base_revision,
+            add=body.get("add"),
+            remove=body.get("remove"),
+        )
+
+    return json_ok(await anyio.to_thread.run_sync(work))
+
+
 ROUTES: list[BaseRoute] = [
     Route("/api/v1/records/play-events", post_play_events, methods=["POST"]),
     Route("/api/v1/records/play-events", list_play_events, methods=["GET"]),
@@ -183,4 +213,6 @@ ROUTES: list[BaseRoute] = [
     Route("/api/v1/records/track-data/{item_id}", put_track_data, methods=["PUT"]),
     Route("/api/v1/records/settings", get_settings, methods=["GET"]),
     Route("/api/v1/records/settings", put_settings, methods=["PUT"]),
+    Route("/api/v1/records/likes", get_likes, methods=["GET"]),
+    Route("/api/v1/records/likes", put_likes, methods=["PUT"]),
 ]

@@ -13,10 +13,11 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import BaseRoute, Route
 
-from mtee_remote import trash
+from mtee_remote import tags, trash, uploads
 from mtee_remote.errors import ApiError
-from mtee_remote.http import get_str, json_ok, read_json
+from mtee_remote.http import get_int, get_str, json_ok, read_json
 from mtee_remote.library import store
+from mtee_remote.library.service import LibraryService
 from mtee_remote.paths import normalize_relative_path
 from mtee_remote.security import auth
 from mtee_remote.uploads import disk_path
@@ -228,10 +229,47 @@ async def trash_item(request: Request) -> JSONResponse:
     return json_ok({"trash_id": await anyio.to_thread.run_sync(work)})
 
 
+async def put_tags(request: Request) -> JSONResponse:
+    """`PUT /api/v1/items/{id}/tags`: write tags into the file as a new revision (plan 144 W3b).
+
+    Body: `{"base_revision": n, "changes": {"title": "...", ...}}`; a null value removes a tag.
+    A stale `base_revision` is `409 conflict`. Answers `{"item": ...}` with the new revision.
+    """
+    context = auth(request)
+    item_id: str = request.path_params["item_id"]
+    body = await read_json(request)
+    base_revision = get_int(body, "base_revision", minimum=1)
+    changes = body.get("changes")
+    if not isinstance(changes, dict):
+        raise ApiError("bad_request", "The 'changes' must be an object of tag fields.")
+    assert base_revision is not None
+    db = request.app.state.db
+    settings = request.app.state.settings
+
+    def work() -> dict[str, Any]:
+        return tags.write_item_tags(
+            db,
+            settings,
+            user_id=context.user_id,
+            device_id=context.device_id,
+            item_id=item_id,
+            base_revision=base_revision,
+            changes=changes,
+        )
+
+    with uploads.exclusive(f"item:{item_id}"):
+        item = await anyio.to_thread.run_sync(work)
+    library: LibraryService | None = getattr(request.app.state, "library", None)
+    if library is not None:
+        library.wake_hasher()
+    return json_ok({"item": item})
+
+
 ROUTES: list[BaseRoute] = [
     Route("/api/v1/items", list_items, methods=["GET"]),
     Route("/api/v1/items/{item_id}", get_item, methods=["GET"]),
     Route("/api/v1/items/{item_id}/file", download_item, methods=["GET", "HEAD"]),
     Route("/api/v1/items/{item_id}/move", move_item, methods=["POST"]),
+    Route("/api/v1/items/{item_id}/tags", put_tags, methods=["PUT"]),
     Route("/api/v1/items/{item_id}/trash", trash_item, methods=["POST"]),
 ]

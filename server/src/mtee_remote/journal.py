@@ -25,6 +25,8 @@ KINDS = frozenset(
         "playlist",
         "track_data",
         "settings",
+        "likes",
+        "avatar",
     }
 )
 

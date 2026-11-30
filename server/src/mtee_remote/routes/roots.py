@@ -118,6 +118,24 @@ async def scan_root_route(request: Request) -> JSONResponse:
     return json_ok({"queued": True}, status=202)
 
 
+async def scan_all_roots_route(request: Request) -> JSONResponse:
+    """Queue a scan of each of the caller's roots; only the caller's own roots, never others'."""
+    context = auth(request)
+    db = request.app.state.db
+
+    def work() -> list[str]:
+        rows = db.conn().execute(
+            "SELECT root_id FROM roots WHERE user_id = ? ORDER BY name", (context.user_id,)
+        )
+        return [row[0] for row in rows]
+
+    root_ids = await anyio.to_thread.run_sync(work)
+    library: LibraryService = request.app.state.library
+    for root_id in root_ids:
+        library.request_scan(root_id)
+    return json_ok({"queued": len(root_ids)}, status=202)
+
+
 async def library_status(request: Request) -> JSONResponse:
     auth(request)
     library: LibraryService = request.app.state.library
@@ -127,6 +145,7 @@ async def library_status(request: Request) -> JSONResponse:
 ROUTES: list[BaseRoute] = [
     Route("/api/v1/roots", list_roots, methods=["GET"]),
     Route("/api/v1/roots", create_root, methods=["POST"]),
+    Route("/api/v1/roots/scan", scan_all_roots_route, methods=["POST"]),
     Route("/api/v1/roots/{root_id}/scan", scan_root_route, methods=["POST"]),
     Route("/api/v1/library/status", library_status, methods=["GET"]),
 ]

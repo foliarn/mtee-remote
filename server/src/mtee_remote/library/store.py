@@ -24,6 +24,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -41,7 +42,7 @@ AUDIO_EXTENSIONS: frozenset[str] = AUDIO_SUFFIXES
 # Columns `item_public` needs; select these (in any order) from `items`.
 ITEM_COLUMNS = (
     "item_id, root_id, relative_path, size_bytes, sha256, audio_hash, hash_state,"
-    " revision, metadata_json, duration_us, updated_at_utc"
+    " revision, metadata_json, duration_us, updated_at_utc, mtime_ns, created_at_utc"
 )
 
 _locks_guard = threading.Lock()
@@ -213,17 +214,23 @@ def set_hashes(
     metadata_json: str | None,
     duration_us: int | None,
     ok: bool,
+    relative_path: str | None = None,
 ) -> bool:
     """Store the computed hashes, only if the item is still at `revision`.
 
-    Returns False (and changes nothing) when the item no longer exists or its revision moved
-    on: the file changed while it was being hashed and the new revision is `pending` again.
-    Otherwise sets `hash_state` to `done` (`ok`) or `error`, stores the values, copies
-    `sha256` into the `item_revisions` row of that revision and adds a journal entry
-    `metadata` `{revision, sha256, audio_hash}`.
+    With `relative_path`, the values are also refused when the item has another path: they
+    were read from the file under the old name (a move happened while hashing).
+
+    Returns False (and changes nothing) when the item no longer exists, its revision moved
+    on (the file changed while it was being hashed and the new revision is `pending` again)
+    or its path moved. Otherwise sets `hash_state` to `done` (`ok`) or `error`, stores the
+    values, copies `sha256` into the `item_revisions` row of that revision and adds a journal
+    entry `metadata` `{revision, sha256, audio_hash}`.
     """
     row = tx.conn.execute(
-        "SELECT user_id FROM items WHERE item_id = ? AND revision = ?", (item_id, revision)
+        "SELECT user_id FROM items WHERE item_id = ? AND revision = ?"
+        " AND (? IS NULL OR relative_path = ?)",
+        (item_id, revision, relative_path, relative_path),
     ).fetchone()
     if row is None:
         return False
@@ -250,6 +257,44 @@ def set_hashes(
         "metadata",
         item_id,
         {"revision": revision, "sha256": sha256, "audio_hash": audio_hash},
+    )
+    return True
+
+
+def set_metadata(
+    tx: Transaction,
+    item_id: str,
+    revision: int,
+    relative_path: str,
+    *,
+    metadata_json: str | None,
+    duration_us: int | None,
+) -> bool:
+    """Replace the tags snapshot and duration of an item, keeping its file content and revision.
+
+    Used by the repair command (`admin reread-metadata`). Only applies while the item is still
+    present at `revision` and `relative_path` (the path the values were read from). Leaves
+    `sha256`, `audio_hash`, `hash_state` and `revision` alone. Adds a journal entry `metadata`
+    `{revision, sha256, audio_hash}` so the clients refresh their copy. Returns False when
+    nothing was written.
+    """
+    row = tx.conn.execute(
+        "SELECT user_id, sha256, audio_hash FROM items WHERE item_id = ? AND revision = ?"
+        " AND relative_path = ? AND state = 'present'",
+        (item_id, revision, relative_path),
+    ).fetchone()
+    if row is None:
+        return False
+    tx.conn.execute(
+        "UPDATE items SET metadata_json = ?, duration_us = ?, updated_at_utc = ? WHERE item_id = ?",
+        (metadata_json, duration_us, _now(), item_id),
+    )
+    journal.append(
+        tx,
+        row["user_id"],
+        "metadata",
+        item_id,
+        {"revision": revision, "sha256": row["sha256"], "audio_hash": row["audio_hash"]},
     )
     return True
 
@@ -371,18 +416,27 @@ def item_public(row: Mapping[str, Any] | sqlite3.Row, loudness: Any = None) -> d
         "metadata": metadata,
         "duration_us": row["duration_us"],
         "updated_at_utc": row["updated_at_utc"],
+        "mtime_utc": _iso_from_ns(row["mtime_ns"]),
+        "created_utc": row["created_at_utc"],
         "loudness": loudness,
     }
 
 
+def _iso_from_ns(ns: int) -> str:
+    """Format a file time in nanoseconds since the epoch as an ISO 8601 UTC string."""
+    seconds, nanos = divmod(int(ns), 1_000_000_000)
+    moment = datetime.fromtimestamp(seconds, UTC).replace(microsecond=nanos // 1000)
+    return clock.to_iso(moment)
+
+
 def get_present_item(conn: sqlite3.Connection, user_id: str, item_id: str) -> sqlite3.Row:
-    """Return the row of the user's present item (`ITEM_COLUMNS` plus `user_id`, `mtime_ns`).
+    """Return the row of the user's present item (`ITEM_COLUMNS` plus `user_id`).
 
     Raises `ApiError("not_found")` when the item does not exist, belongs to another user or
     is trashed: the three cases look the same to a client.
     """
     row = conn.execute(
-        f"SELECT {ITEM_COLUMNS}, user_id, mtime_ns FROM items"
+        f"SELECT {ITEM_COLUMNS}, user_id FROM items"
         " WHERE item_id = ? AND user_id = ? AND state = 'present'",
         (item_id, user_id),
     ).fetchone()

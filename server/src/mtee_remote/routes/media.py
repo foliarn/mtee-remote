@@ -1,6 +1,8 @@
 """Stream, signed stream and cover routes (plan 127.2).
 
 - `GET /api/v1/items/{id}/stream?level=&codecs=`: the item at a level, with the device token.
+  An uncached FLAC or Opus transcode is streamed while ffmpeg writes it (200, no Range, no
+  Content-Length); once cached, the same URL serves the complete file with Range.
 - `POST /api/v1/items/{id}/stream-url`: a signed path for players that cannot send headers.
 - `GET /api/v1/s/{token}`: the stream of a signed path. It is public for the middleware; the
   token is checked here, and the device and user must still be allowed.
@@ -26,7 +28,7 @@ from typing import Any, cast
 import anyio.to_thread
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import BaseRoute, Route
 
 from mtee_remote import clock
@@ -266,15 +268,25 @@ async def _serve(
     )
     plan = prepared.plan
     source = prepared.path
-    if not plan.send_original:
-        try:
-            source = await _cached(request, source, _transcode_hash(prepared), plan)
-        except _ClientGoneError:
-            return Response(status_code=CLIENT_CLOSED)
     headers = _delivery_headers(prepared.info, plan)
     if prepared.sha256 is not None:
         headers["ETag"] = f'"{prepared.sha256}-{plan.key}"'
     headers["Cache-Control"] = STREAM_CACHE_CONTROL
+    if plan.send_original:
+        return FileResponse(source, media_type=plan.mime, headers=headers)
+    sha256 = _transcode_hash(prepared)
+    cache: TranscodeCache = request.app.state.transcodes
+    if plan.grows_while_written and not cache.path_for(sha256, plan).is_file():
+        # Not cached yet: the bytes go out as ffmpeg writes them (plan 143, part C). Range is
+        # not offered for this response; the next request gets the complete file.
+        headers["Accept-Ranges"] = "none"
+        return StreamingResponse(
+            cache.stream(source, sha256, plan), media_type=plan.mime, headers=headers
+        )
+    try:
+        source = await _cached(request, source, sha256, plan)
+    except _ClientGoneError:
+        return Response(status_code=CLIENT_CLOSED)
     return FileResponse(source, media_type=plan.mime, headers=headers)
 
 

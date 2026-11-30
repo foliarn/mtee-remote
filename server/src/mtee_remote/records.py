@@ -1,11 +1,12 @@
 """Records shared by the MTEE desktops (and later the phones): play log, playlists, per-track
-data and synced settings (milestone 126.7). The routes are in `routes/records.py`.
+data, synced settings (milestone 126.7) and liked items (plan 143). The routes are in
+`routes/records.py`.
 
 The values are opaque JSON. The server checks their shapes and sizes and stores them as they
 are; it never reads what they mean. Every write that changes something adds one journal entry
-of its kind (`play_events`, `playlist`, `track_data`, `settings`), so the other devices of the
-user learn about it through `/api/v1/changes`. Every function takes the caller's user id, so a
-user never sees another user's records.
+of its kind (`play_events`, `playlist`, `track_data`, `settings`, `likes`), so the other devices
+of the user learn about it through `/api/v1/changes`. Every function takes the caller's user id,
+so a user never sees another user's records.
 
 - Play events are idempotent by `event_id`: a repeated event is skipped, not stored twice.
 - A playlist has a revision. An update or a delete must name the revision it is based on
@@ -33,10 +34,12 @@ PLAYLIST_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}")
 ENTRY_MAX_BYTES = 16 * 1024
 ENTRIES_MAX = 20000
 TRACK_LAYER_MAX_BYTES = 64 * 1024
-TRACK_LAYERS = ("analysis", "loudness", "corrections")
+TRACK_LAYERS = ("analysis", "loudness", "corrections", "waveform")
 SETTING_MAX_BYTES = 16 * 1024
 SETTINGS_PER_CALL = 200
 SETTING_KEY_PATTERN = re.compile(r"[a-z0-9_./-]{1,100}")
+ITEM_ID_MAX = 128
+LIKES_PER_CALL = 10000
 
 
 def _now() -> str:
@@ -386,6 +389,101 @@ def _upsert_track_layer(
         " value_json = excluded.value_json, updated_at_utc = excluded.updated_at_utc",
         (user_id, item_id, layer, text, now),
     )
+
+
+# -- likes --------------------------------------------------------------------------------
+
+
+def _likes_revision(conn: sqlite3.Connection, user_id: str) -> int:
+    row = conn.execute(
+        "SELECT revision FROM record_likes_revision WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    return 0 if row is None else int(row["revision"])
+
+
+def _item_ids(value: Any, label: str) -> list[str]:
+    """The item ids of an optional list field, without repeats; an absent field is none."""
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ApiError("bad_request", f"The field '{label}' must be a list.")
+    if len(value) > LIKES_PER_CALL:
+        raise ApiError(
+            "bad_request", f"A call may send at most {LIKES_PER_CALL} items in '{label}'."
+        )
+    return sorted({_text(item, f"An item of '{label}'", ITEM_ID_MAX) for item in value})
+
+
+def get_likes(db: Database, user_id: str) -> dict[str, Any]:
+    """Return the user's liked items: `{revision, likes: [{item_id, liked_at_utc}]}`."""
+    conn = db.conn()
+    rows = conn.execute(
+        "SELECT item_id, liked_at_utc FROM record_likes WHERE user_id = ? ORDER BY item_id",
+        (user_id,),
+    ).fetchall()
+    return {
+        "revision": _likes_revision(conn, user_id),
+        "likes": [{"item_id": row["item_id"], "liked_at_utc": row["liked_at_utc"]} for row in rows],
+    }
+
+
+def put_likes(
+    db: Database,
+    user_id: str,
+    *,
+    base_revision: int | None,
+    add: Any,
+    remove: Any,
+) -> dict[str, Any]:
+    """Add and remove likes; return the set with its new revision.
+
+    The likes merge: a `base_revision` that is not the current revision still applies, so this
+    never answers `conflict`. The base revision is what the caller last saw; it is accepted for
+    the caller's own bookkeeping and changes nothing here.
+
+    - An added item must belong to the user, else `not_found` (404) and nothing is changed.
+    - A removed item that is not liked (or not the user's) changes nothing.
+    - Adding an item already liked keeps its first `liked_at_utc`.
+    - The revision goes up by one, and one journal entry `likes` `{revision, added, removed}` is
+      added, only when the set changed.
+    """
+    added_ids = _item_ids(add, "add")
+    removed_ids = _item_ids(remove, "remove")
+    if set(added_ids) & set(removed_ids):
+        raise ApiError("bad_request", "An item cannot be both added and removed.")
+    now = _now()
+    with db.transaction() as tx:
+        for item_id in added_ids:
+            _owned_item(tx.conn, user_id, item_id)
+        added = 0
+        for item_id in added_ids:
+            cursor = tx.conn.execute(
+                "INSERT INTO record_likes(user_id, item_id, liked_at_utc) VALUES (?,?,?)"
+                " ON CONFLICT(user_id, item_id) DO NOTHING",
+                (user_id, item_id, now),
+            )
+            added += cursor.rowcount
+        removed = 0
+        for item_id in removed_ids:
+            cursor = tx.conn.execute(
+                "DELETE FROM record_likes WHERE user_id = ? AND item_id = ?", (user_id, item_id)
+            )
+            removed += cursor.rowcount
+        if added or removed:
+            revision = _likes_revision(tx.conn, user_id) + 1
+            tx.conn.execute(
+                "INSERT INTO record_likes_revision(user_id, revision) VALUES (?,?)"
+                " ON CONFLICT(user_id) DO UPDATE SET revision = excluded.revision",
+                (user_id, revision),
+            )
+            journal.append(
+                tx,
+                user_id,
+                "likes",
+                None,
+                {"revision": revision, "added": added, "removed": removed},
+            )
+    return get_likes(db, user_id)
 
 
 # -- synced settings ---------------------------------------------------------------------

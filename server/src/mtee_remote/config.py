@@ -17,6 +17,8 @@ class Settings:
     public_url: str | None = None
     scan_interval_s: int = 0
     trusted_proxies: str = "127.0.0.1"
+    # Watch the library folders and rescan a root when they change (MTEE_REMOTE_WATCH=0: off).
+    watch: bool = True
 
     @classmethod
     def from_env(cls, environ: Mapping[str, str] | None = None) -> Settings:
@@ -46,4 +48,17 @@ class Settings:
             public_url=env.get("MTEE_REMOTE_PUBLIC_URL", "").strip() or None,
             scan_interval_s=scan_interval,
             trusted_proxies=env.get("MTEE_REMOTE_TRUSTED_PROXIES", "").strip() or "127.0.0.1",
+            watch=_switch(env, "MTEE_REMOTE_WATCH", default=True),
         )
+
+
+def _switch(env: Mapping[str, str], name: str, *, default: bool) -> bool:
+    """Read an on/off variable: 1, true, yes or on; 0, false, no or off."""
+    raw = env.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("1", "true", "yes", "on"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"{name} must be 0 or 1, got {raw!r}.")

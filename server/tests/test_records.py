@@ -19,6 +19,7 @@ PLAY_EVENTS = f"{RECORDS}/play-events"
 PLAYLISTS = f"{RECORDS}/playlists"
 TRACK_DATA = f"{RECORDS}/track-data"
 SETTINGS = f"{RECORDS}/settings"
+LIKES = f"{RECORDS}/likes"
 
 
 def _item(app: Starlette, user: dict[str, Any], relative_path: str = "track.flac") -> str:
@@ -459,6 +460,8 @@ def test_item_carries_loudness_after_a_put(
         ("PUT", f"{TRACK_DATA}/abc"),
         ("GET", SETTINGS),
         ("PUT", SETTINGS),
+        ("GET", LIKES),
+        ("PUT", LIKES),
     ],
 )
 def test_every_records_route_needs_a_device_token(
@@ -498,3 +501,110 @@ def test_records_routes_write_their_journal_kinds(
         ("track_data", item),
         ("settings", None),
     ]
+
+
+# -- likes (plan 143) ----------------------------------------------------------------------
+
+
+def test_likes_merge_on_a_stale_revision_and_keep_the_first_like_time(
+    app: Starlette, client: TestClient, make_user: MakeUser, make_device: MakeDevice
+) -> None:
+    alice = make_user(app, "alice")
+    device_a = make_device(app, alice, name="A")
+    device_b = make_device(app, alice, name="B")
+    first = _item(app, alice, "a.flac")
+    second = _item(app, alice, "b.flac")
+    empty = {"revision": 0, "likes": []}
+    assert client.get(LIKES, headers=device_a["headers"]).json() == empty
+
+    added = client.put(
+        LIKES, json={"base_revision": 0, "add": [first], "remove": []}, headers=device_a["headers"]
+    )
+    assert added.status_code == 200
+    assert added.json()["revision"] == 1
+    assert [like["item_id"] for like in added.json()["likes"]] == [first]
+
+    # The base revision 0 is stale (the set is at 1): the adds and removes still apply.
+    merged = client.put(
+        LIKES,
+        json={"base_revision": 0, "add": [second], "remove": [first]},
+        headers=device_a["headers"],
+    )
+    assert merged.status_code == 200
+    assert merged.json()["revision"] == 2
+    assert [like["item_id"] for like in merged.json()["likes"]] == [second]
+    second_time = merged.json()["likes"][0]["liked_at_utc"]
+
+    # Liking an item that is already liked keeps its first time; the other one is added.
+    both = client.put(
+        LIKES, json={"base_revision": 2, "add": [first, second]}, headers=device_a["headers"]
+    ).json()
+    assert both["revision"] == 3
+    times = {like["item_id"]: like["liked_at_utc"] for like in both["likes"]}
+    assert set(times) == {first, second}
+    assert times[second] == second_time
+
+    # The other device reads the same set.
+    assert client.get(LIKES, headers=device_b["headers"]).json() == both
+
+    # Nothing to add or remove: no new revision and no journal entry.
+    unchanged = client.put(
+        LIKES, json={"add": [second], "remove": [new_id()]}, headers=device_a["headers"]
+    ).json()
+    assert unchanged == both
+    assert _journal(app, alice, "likes") == [
+        {"revision": 1, "added": 1, "removed": 0},
+        {"revision": 2, "added": 1, "removed": 1},
+        {"revision": 3, "added": 1, "removed": 0},
+    ]
+
+
+def test_likes_of_other_users_items_are_refused(
+    app: Starlette, client: TestClient, make_user: MakeUser, make_device: MakeDevice
+) -> None:
+    alice = make_user(app, "alice")
+    bob = make_user(app, "bob")
+    alice_headers = make_device(app, alice)["headers"]
+    bob_headers = make_device(app, bob)["headers"]
+    alices_item = _item(app, alice, "a.flac")
+    bobs_item = _item(app, bob, "b.flac")
+
+    refused = client.put(LIKES, json={"add": [bobs_item]}, headers=alice_headers)
+    assert refused.status_code == 404
+    unknown = client.put(LIKES, json={"add": [new_id()]}, headers=alice_headers)
+    assert unknown.status_code == 404
+    # One item of another user refuses the whole call: the own item is not liked either.
+    mixed = client.put(LIKES, json={"add": [alices_item, bobs_item]}, headers=alice_headers)
+    assert mixed.status_code == 404
+
+    assert client.get(LIKES, headers=alice_headers).json() == {"revision": 0, "likes": []}
+    assert client.get(LIKES, headers=bob_headers).json() == {"revision": 0, "likes": []}
+    assert _journal(app, alice, "likes") == []
+
+    # Removing another user's item changes nothing and is not an error.
+    removed = client.put(LIKES, json={"remove": [bobs_item]}, headers=alice_headers)
+    assert removed.status_code == 200
+    assert removed.json()["revision"] == 0
+
+
+def test_likes_validate_their_fields(
+    app: Starlette, client: TestClient, make_user: MakeUser, make_device: MakeDevice
+) -> None:
+    alice = make_user(app, "alice")
+    headers = make_device(app, alice)["headers"]
+    item = _item(app, alice)
+    bodies: list[dict[str, Any]] = [
+        {"add": "x"},
+        {"add": [1]},
+        {"add": [""]},
+        {"add": ["x" * 129]},
+        {"remove": {"a": 1}},
+        {"add": [item], "remove": [item]},
+        {"add": ["x"] * 10001},
+        {"base_revision": -1},
+        {"base_revision": "1"},
+        {"base_revision": True},
+    ]
+    for body in bodies:
+        assert client.put(LIKES, json=body, headers=headers).status_code == 400, body
+    assert client.get(LIKES, headers=headers).json() == {"revision": 0, "likes": []}

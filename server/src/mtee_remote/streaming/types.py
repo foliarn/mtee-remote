@@ -59,3 +59,12 @@ class DeliveryPlan:
     @classmethod
     def original(cls, mime: str, ext: str) -> DeliveryPlan:
         return cls(send_original=True, mime=mime, ext=ext, key="original")
+
+    @property
+    def grows_while_written(self) -> bool:
+        """True when the transcode can be played while ffmpeg is still writing it.
+
+        FLAC and Ogg Opus are sequential formats. MP4 (AAC) keeps its index at the end of the
+        file (`faststart`), so an AAC file is playable only once it is complete.
+        """
+        return not self.send_original and self.codec in ("flac", "opus")

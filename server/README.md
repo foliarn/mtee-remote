@@ -127,7 +127,25 @@ Run them with `docker compose exec server mtee-remote ...`:
 
 - `create-user --username NAME [--admin] [--quota-gb N]` creates an account.
 - `reset-password --username NAME` sets a new password for an account.
-- `scan --user NAME [--root NAME]` scans a user's library again. Run it after copying files onto the server by hand (scp): the server does not rescan on its own, unless `MTEE_REMOTE_SCAN_INTERVAL` (seconds) is set.
+- `scan --user NAME [--root NAME]` scans a user's library again. Usually you do not need it: the server watches the library folders and rescans a root when files are added, moved or removed by hand (scp, mv). `MTEE_REMOTE_SCAN_INTERVAL` (seconds) adds a timed scan of every root.
+
+### Folder watching
+
+On Linux the server watches every folder of every library root (inotify, through the kernel; no extra package). When a root has been quiet for 5 seconds (at most 60 seconds after the first change) the server rescans that root. Unchanged files are skipped, so a rescan of a large root is cheap. Folders whose name starts with a dot, including the server's `.mtee-trash` and `.mtee-tmp`, are not watched.
+
+- `MTEE_REMOTE_WATCH=0` (in `.env` as `WATCH=0`) turns the watcher off. It is on by default.
+- Where inotify is not available (the server is not on Linux) or the kernel's watch limit is reached, the server logs one warning and rescans every root every 10 minutes instead.
+- The limit is `fs.inotify.max_user_watches`. One watch is used per folder. If you hit it, raise it on the host, for example with `sysctl fs.inotify.max_user_watches=524288`; a large library needs about one watch per folder.
+- A root whose folder is deleted and created again is watched again after a restart.
+- The server does not rescan at start: a change made while it was stopped is found at the next change in that root, or by a scan on request (the Sync button, `scan`).
+
+### Trash
+
+The server empties its trash entries that were trashed more than 30 days ago. The check runs once a day, 60 seconds after start.
+- `admin trash` prints the server trash as JSON: `entries`, `bytes`, `oldest_utc` and `auto_empty_days`.
+- `admin empty-trash [--older-than DAYS]` permanently deletes the trash of every account, the entries trashed more than DAYS days ago (default 0: all). It prints `{"purged": n, "bytes": b}`. It cannot be undone.
+- `admin set-trash-days N` sets how many days a trashed file is kept (0 to 3650; 0 means never). The default is 30.
+- `admin reread-metadata [--all]` reads the tags and the duration again, from each item's current file, for the items whose stored tags are missing or unreadable (`--all`: every item). It does not change the file, its SHA-256 or its revision. Changed items get a `metadata` journal entry so the clients refresh them. It prints `{"checked": n, "updated": m, "still_unreadable": k}`. Run it once on a server whose items were tagged before the fix of plan 144.
 
 ## Streaming
 
@@ -136,6 +154,9 @@ supports HTTP Range. A file that already fits the level is sent as it is, and no
 
 - `GET /api/v1/items/{id}/stream?level=&codecs=`: with the device token. `codecs` is the list of
   codecs the client takes (`flac`, `alac`, `aac`, `opus`, `mp3`); empty means `flac`, `aac`, `opus`.
+  A FLAC or Opus transcode that is not cached yet is streamed while ffmpeg writes it (200, no
+  Range, no Content-Length); the next request gets the complete file with Range. AAC is sent only
+  once complete, because MP4 keeps its index at the end.
 - `POST /api/v1/items/{id}/stream-url`: a signed path (`/api/v1/s/<token>`) for players that cannot
   send the token header. It lasts 6 hours by default (`ttl_seconds`, 60 to 86400). The token stops
   working when its device is revoked or its user is disabled. The secret is `DATA_DIR/stream-secret.bin`.
@@ -158,7 +179,7 @@ Everything the server keeps in `DATA_DIR`:
 - `mtee-remote.db`: the database.
 - `db-backups/`: a copy of the database, made before each migration.
 - `backups/`: database backups that you upload.
-- `uploads/` and `trash/`: files the server is working on.
+- `uploads/` and `trash/`: files the server is working on (`trash/` holds trashed backups).
 
 Inside each music folder, two hidden folders belong to the server:
 

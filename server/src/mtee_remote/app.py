@@ -20,7 +20,9 @@ from mtee_remote.errors import ApiError, api_error_handler, http_exception_handl
 from mtee_remote.journal import ChangeNotifier
 from mtee_remote.routes import (
     admin,
+    analysis,
     auth,
+    avatars,
     backups,
     changes,
     devices,
@@ -31,6 +33,7 @@ from mtee_remote.routes import (
     streaming,
     trash,
     uploads,
+    waveforms,
 )
 from mtee_remote.security import AuthMiddleware
 from mtee_remote.streaming.signed import SignedUrls
@@ -73,6 +76,9 @@ def create_app(settings: Settings) -> Starlette:
         streaming,
         media,
         records,
+        avatars,
+        waveforms,
+        analysis,
     ):
         routes.extend(module.ROUTES)
 

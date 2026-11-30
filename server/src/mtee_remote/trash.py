@@ -19,16 +19,18 @@ Backup moves are serialised by `BACKUP_LOCK`.
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
+from datetime import timedelta
 from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from mtee_remote import journal
+from mtee_remote import clock, journal
 from mtee_remote.config import Settings
-from mtee_remote.db import Database
+from mtee_remote.db import Database, Transaction
 from mtee_remote.errors import ApiError, file_operation
 from mtee_remote.ids import new_id
 from mtee_remote.library import store
@@ -57,6 +59,12 @@ BACKUP_LOCK = threading.RLock()
 BACKUP_TRASH_DIRNAME = "backups"
 
 _TAKEN = "A file already exists at that path."
+
+# The server-wide setting (table `server_settings`): days a trashed file is kept before the
+# daily pass empties it. 0 means never.
+TRASH_DAYS_KEY = "trash_days"
+DEFAULT_TRASH_DAYS = 30
+MAX_TRASH_DAYS = 3650
 
 
 @file_operation
@@ -423,3 +431,100 @@ def _purge_backup(db: Database, settings: Settings, entry: sqlite3.Row) -> None:
             retry_busy(partial(path.unlink, missing_ok=True))
         except (OSError, ApiError):
             log.exception("Purged backup %s: its file could not be removed.", entry["backup_id"])
+
+
+# -- automatic and manual emptying (milestone 144 W1c) --------------------------------
+
+
+def trash_days(db: Database) -> int:
+    """Days a trashed file is kept (`server_settings.trash_days`, default 30; 0 = never).
+
+    A stored value that is not a whole number in range falls back to the default.
+    """
+    row = (
+        db.conn()
+        .execute("SELECT value_json FROM server_settings WHERE key = ?", (TRASH_DAYS_KEY,))
+        .fetchone()
+    )
+    if row is None:
+        return DEFAULT_TRASH_DAYS
+    try:
+        stored = json.loads(row[0])
+    except ValueError:
+        return DEFAULT_TRASH_DAYS
+    if isinstance(stored, bool) or not isinstance(stored, int):
+        return DEFAULT_TRASH_DAYS
+    if not 0 <= stored <= MAX_TRASH_DAYS:
+        return DEFAULT_TRASH_DAYS
+    return stored
+
+
+def put_trash_days(tx: Transaction, days: int) -> int:
+    """Store the days (0 to 3650) and return them; `bad_request` when out of range."""
+    if isinstance(days, bool) or not isinstance(days, int) or not 0 <= days <= MAX_TRASH_DAYS:
+        raise ApiError(
+            "bad_request",
+            f"The trash auto-empty must be a whole number from 0 to {MAX_TRASH_DAYS}.",
+        )
+    tx.conn.execute(
+        "INSERT INTO server_settings(key, value_json) VALUES (?,?)"
+        " ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+        (TRASH_DAYS_KEY, json.dumps(days)),
+    )
+    return days
+
+
+def trash_summary(db: Database, settings: Settings) -> dict[str, Any]:
+    """Every user's trash: `entries`, `bytes` and `oldest_utc` (null when the trash is empty)."""
+    del settings
+    row = (
+        db.conn()
+        .execute(
+            "SELECT COUNT(*) AS entries, COALESCE(SUM(size_bytes), 0) AS bytes,"
+            " MIN(trashed_at_utc) AS oldest FROM trash"
+        )
+        .fetchone()
+    )
+    return {"entries": int(row["entries"]), "bytes": int(row["bytes"]), "oldest_utc": row["oldest"]}
+
+
+def purge_older_than(
+    db: Database,
+    settings: Settings,
+    *,
+    days: int = DEFAULT_TRASH_DAYS,
+    user_id: str | None = None,
+) -> tuple[int, int]:
+    """Purge the trash entries trashed more than `days` days ago; return (count, bytes).
+
+    Each entry goes through `purge()`, so the database and the files stay consistent. Items
+    and backups alike. `days=0` purges every entry. `user_id` limits the pass to one account.
+    An entry that disappears meanwhile is skipped.
+    """
+    if days < 0:
+        raise ApiError("bad_request", "The number of days cannot be negative.")
+    sql = "SELECT trash_id, user_id, size_bytes FROM trash WHERE 1 = 1"
+    params: list[Any] = []
+    if days > 0:
+        cutoff = clock.to_iso(clock.utc_now() - timedelta(days=days))
+        sql += " AND trashed_at_utc <= ?"
+        params.append(cutoff)
+    if user_id is not None:
+        sql += " AND user_id = ?"
+        params.append(user_id)
+    sql += " ORDER BY trashed_at_utc, rowid"
+    rows = db.conn().execute(sql, params).fetchall()
+    count = 0
+    total = 0
+    for row in rows:
+        try:
+            purge(db, settings, user_id=row["user_id"], trash_id=row["trash_id"])
+        except ApiError as error:
+            if error.code != "not_found":
+                raise
+            continue
+        count += 1
+        total += int(row["size_bytes"])
+    if count:
+        log.info("Trash: purged %d entries (%d bytes).", count, total)
+    return count, total

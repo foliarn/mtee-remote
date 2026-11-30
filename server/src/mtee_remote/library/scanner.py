@@ -7,6 +7,7 @@ scan of a large library is fast and the slow part is resumable.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -323,8 +324,28 @@ def hash_pending(
     return processed
 
 
+_MEASURE_ATTEMPTS = 3
+
+
 def _hash_one(db: Database, settings: Settings, item_id: str, root_dirs: dict[str, Path]) -> bool:
-    """Hash one item; return False when it was skipped (changed state or moved meanwhile)."""
+    """Hash one item; return False when it was skipped (changed state or moved meanwhile).
+
+    The file is read in several steps, outside any lock. A move or a replacement between the
+    first step and the store would leave values read from another name (the metadata of a
+    file that is no longer there). Such an attempt is measured again at the item's current
+    path, up to `_MEASURE_ATTEMPTS` times; after that the item stays `pending`.
+    """
+    for _ in range(_MEASURE_ATTEMPTS):
+        outcome = _hash_attempt(db, settings, item_id, root_dirs)
+        if outcome is not None:
+            return outcome
+    return False
+
+
+def _hash_attempt(
+    db: Database, settings: Settings, item_id: str, root_dirs: dict[str, Path]
+) -> bool | None:
+    """One measurement of an item. None means its path or revision moved: measure again."""
     conn = db.conn()
     row = conn.execute(
         "SELECT root_id, relative_path, revision FROM items"
@@ -354,17 +375,10 @@ def _hash_one(db: Database, settings: Settings, item_id: str, root_dirs: dict[st
     if sha256 is not None and path is not None:
         audio = hashing.audio_hash(path)
         metadata_json, duration_us = hashing.read_metadata(path)
-    else:
-        current = conn.execute(
-            "SELECT relative_path, revision FROM items WHERE item_id = ?", (item_id,)
-        ).fetchone()
-        if current is None or (current["relative_path"], current["revision"]) != (
-            relative,
-            revision,
-        ):
-            return False  # moved or replaced while we tried: leave it pending
+        if not path.is_file():
+            return None  # moved while it was read: the values may come from the old name
     with db.transaction() as tx:
-        store.set_hashes(
+        stored = store.set_hashes(
             tx,
             item_id,
             revision,
@@ -373,5 +387,90 @@ def _hash_one(db: Database, settings: Settings, item_id: str, root_dirs: dict[st
             metadata_json=metadata_json,
             duration_us=duration_us,
             ok=sha256 is not None,
+            relative_path=relative,
         )
-    return True
+    if stored:
+        return True
+    # Refused. A new revision stays pending for the next pass (as before); only a move of
+    # the path makes this attempt measure again at the new name.
+    current = conn.execute(
+        "SELECT revision FROM items WHERE item_id = ? AND state = 'present'", (item_id,)
+    ).fetchone()
+    if current is None or current["revision"] != revision:
+        return False
+    return None
+
+
+@dataclass
+class RereadResult:
+    """What `reread_metadata` did: items looked at, snapshots changed, items still unreadable."""
+
+    checked: int = 0
+    updated: int = 0
+    still_unreadable: int = 0
+
+
+def reread_metadata(db: Database, settings: Settings, *, everything: bool = False) -> RereadResult:
+    """Read the tags and duration again, from the current path, of the present items to repair.
+
+    The items are those whose snapshot is missing or not `readable`, or all of them with
+    `everything`. The file content is not touched: `sha256` and `revision` stay. A changed
+    snapshot is stored with `store.set_metadata` (journal `metadata`, so clients refresh).
+    A file missing on disk keeps its stored values and counts as still unreadable.
+    """
+    conn = db.conn()
+    result = RereadResult()
+    rows = conn.execute(
+        "SELECT item_id, root_id, relative_path, revision, metadata_json, duration_us"
+        " FROM items WHERE state = 'present' ORDER BY root_id, relative_path"
+    ).fetchall()
+    root_dirs: dict[str, Path] = {}
+    for row in rows:
+        if not everything and _is_readable(row["metadata_json"]):
+            continue
+        result.checked += 1
+        root_id: str = row["root_id"]
+        relative: str = row["relative_path"]
+        base = root_dirs.get(root_id)
+        if base is None:
+            try:
+                base = store.root_path(settings, conn, root_id)
+            except ApiError:
+                result.still_unreadable += 1
+                continue
+            root_dirs[root_id] = base
+        try:
+            path = paths.disk_path(base, relative)
+        except ApiError:
+            result.still_unreadable += 1
+            continue
+        metadata_json, duration_us = hashing.read_metadata(path) if path.is_file() else (None, None)
+        if metadata_json is None:
+            result.still_unreadable += 1
+            continue
+        if metadata_json != row["metadata_json"] or duration_us != row["duration_us"]:
+            with db.transaction() as tx:
+                written = store.set_metadata(
+                    tx,
+                    row["item_id"],
+                    int(row["revision"]),
+                    relative,
+                    metadata_json=metadata_json,
+                    duration_us=duration_us,
+                )
+            if written:
+                result.updated += 1
+        if not _is_readable(metadata_json):
+            result.still_unreadable += 1
+    return result
+
+
+def _is_readable(metadata_json: str | None) -> bool:
+    """True when a stored snapshot exists and its `status` is `readable`."""
+    if not metadata_json:
+        return False
+    try:
+        data = json.loads(metadata_json)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get("status") == "readable"

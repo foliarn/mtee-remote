@@ -28,6 +28,12 @@ from mtee_remote.streaming.settings import (
     put_server_streaming_settings,
     server_streaming_settings,
 )
+from mtee_remote.trash import (
+    purge_older_than,
+    put_trash_days,
+    trash_days,
+    trash_summary,
+)
 from mtee_remote.users import check_username, create_user_row, user_public
 
 GIB = 1024**3
@@ -337,6 +343,31 @@ def _settings_set(settings: Settings, db: Database, args: argparse.Namespace) ->
     return {"streaming": stored, "message": "Saved. The server applies it after a restart."}
 
 
+# -- trash ------------------------------------------------------------------------------
+def _trash(settings: Settings, db: Database, args: argparse.Namespace) -> dict[str, Any]:
+    del args
+    summary = trash_summary(db, settings)
+    summary["auto_empty_days"] = trash_days(db)
+    return summary
+
+
+def _empty_trash(settings: Settings, db: Database, args: argparse.Namespace) -> dict[str, Any]:
+    if args.older_than < 0:
+        raise _RefusedError("The number of days cannot be negative.")
+    count, size = purge_older_than(db, settings, days=args.older_than)
+    return {"purged": count, "bytes": size}
+
+
+def _set_trash_days(settings: Settings, db: Database, args: argparse.Namespace) -> dict[str, Any]:
+    del settings
+    with db.transaction() as tx:
+        days = put_trash_days(tx, args.days)
+    return {
+        "auto_empty_days": days,
+        "message": "Saved. The server empties the trash older than this once a day.",
+    }
+
+
 def add_parsers(commands: Any) -> None:
     """Add `admin` and its commands to the `mtee-remote` parser."""
     admin = commands.add_parser("admin", help="administration commands in JSON (setup TUI)")
@@ -385,3 +416,21 @@ def add_parsers(commands: Any) -> None:
     p = sub.add_parser("settings-set", help="store streaming settings: name=json ...")
     p.add_argument("values", nargs="+")
     p.set_defaults(func=_run(_settings_set))
+
+    sub.add_parser("trash", help="the server trash: entries, bytes, auto-empty days").set_defaults(
+        func=_run(_trash)
+    )
+
+    p = sub.add_parser("empty-trash", help="purge the trash for good (all users)")
+    p.add_argument(
+        "--older-than",
+        type=int,
+        default=0,
+        metavar="DAYS",
+        help="only entries trashed more than DAYS days ago (default 0: all)",
+    )
+    p.set_defaults(func=_run(_empty_trash))
+
+    p = sub.add_parser("set-trash-days", help="days a trashed file is kept (0 = never)")
+    p.add_argument("days", type=int, metavar="N")
+    p.set_defaults(func=_run(_set_trash_days))

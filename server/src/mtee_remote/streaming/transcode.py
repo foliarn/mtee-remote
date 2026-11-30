@@ -1,10 +1,13 @@
 """Transcoding one file with ffmpeg for a delivery plan (plan 127.1).
 
-Decision (plan 127): a transcode is served only once it is **complete**. The first request
-waits for ffmpeg to finish (FLAC, AAC and Opus encode tens of times faster than real time on
-the server), then every request gets a normal file with `Content-Length` and HTTP Range. This
-keeps MP4 `faststart` and exact gapless metadata, and fixes seeking everywhere. Streaming a
-growing file is out of scope.
+Decision (plan 127): a transcode is kept as a complete file, which every later request gets with
+`Content-Length` and HTTP Range. This keeps MP4 `faststart` and exact gapless metadata, and
+fixes seeking everywhere.
+
+Decision (plan 143, part C): FLAC and Ogg Opus can be played while ffmpeg still writes them, so
+the first request of an uncached FLAC or Opus level is streamed from the part file as it grows
+(`streaming/cache.py`, `TranscodeCache.stream`). AAC in MP4 keeps its index at the end of the
+file, so AAC is still served only once complete.
 
 ffmpeg runs without a shell and with stdin closed. Its stderr goes to a temporary file, so a
 noisy ffmpeg cannot block on a full pipe. On Windows no console window opens. The output is
