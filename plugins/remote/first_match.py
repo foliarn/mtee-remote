@@ -20,6 +20,7 @@ from mtee.plugins.api import JobContext, LibraryTrack, PluginContext
 
 from .client import ApiError, NetworkError, RemoteClient
 from .connection import ConnectionManager
+from .direction import DOWNLOAD_ONLY, sync_direction
 from .hashing import hash_tracks
 from .matcher import DUPLICATE, LocalTrack, MatchResult, ServerItem, match
 from .sources import refresh_server_only
@@ -230,7 +231,9 @@ def apply_match(context: PluginContext, report: MatchReport) -> SyncSummary:
                     " VALUES (?, ?, ?)",
                     (entry.local.track_id, entry.reason, utc_now()),
                 )
-        for local in result.to_upload:
+        # Download-only (plan 141): the tracks to upload are left out; nothing is sent.
+        uploads = () if sync_direction(context) == DOWNLOAD_ONLY else result.to_upload
+        for local in uploads:
             if enqueue(conn, kind="upload", track_id=local.track_id, item_id=None):
                 queued += 1
         for item in result.server_only:
@@ -363,7 +366,13 @@ class FirstMatchController:
         # Settles the same-audio pairs with one side (plan 129.3); set once the conflicts exist.
         self._settle: Callable[[Sequence[str], str], None] | None = None
         self._on_set_up: Callable[[], None] | None = None
+        self._on_running_changed: Callable[[], None] | None = None
         backend.bind(self.apply)
+
+    @property
+    def running(self) -> bool:
+        """Whether the match with the server runs now (its job, before the summary opens)."""
+        return self._running
 
     def set_settle(self, settle: Callable[[Sequence[str], str], None]) -> None:
         """Give the function that settles conflicts with one side: ``settle(ids, choice)``."""
@@ -373,8 +382,16 @@ class FirstMatchController:
         """Give the function called on the graphical thread once Start sync has written its rows."""
         self._on_set_up = on_set_up
 
+    def set_on_running_changed(self, on_changed: Callable[[], None]) -> None:
+        """Give the function called on the graphical thread when the match starts or ends."""
+        self._on_running_changed = on_changed
+
     def shutdown(self) -> None:
         self._closed = True
+
+    def _running_changed(self) -> None:
+        if self._on_running_changed is not None:
+            self._on_running_changed()
 
     def run(self, ref: str) -> None:
         """Match in a job, then open the summary. ``ref`` tells the dialog why it opened."""
@@ -392,6 +409,7 @@ class FirstMatchController:
             self._context.notify("The match with the server is already running.")
             return
         self._running = True
+        self._running_changed()
         submit(
             self._context,
             "Matching with the server",
@@ -447,6 +465,7 @@ class FirstMatchController:
         self, ref: str, report: MatchReport | None, error: BaseException | None
     ) -> None:
         self._running = False
+        self._running_changed()
         if self._closed:
             return
         # A failure ends the job with its readable sentence in the notifications.

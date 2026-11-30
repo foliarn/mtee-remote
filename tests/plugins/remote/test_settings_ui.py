@@ -1,13 +1,13 @@
 """The tabs of the Remote plugin's page in the real window, started with ``--plugin-dir plugins``.
 
-The page has four tabs after About: Connection (Server, This computer), Playback, Sync (with the
-settings that travel and the folders) and Backups. Each tab is checked in the window; the device
-rows are checked on their own.
+The page has four tabs after About: Connection (Server, This computer), Playback, Sync (the settings
+that travel; the folders are on the Sync page) and Backups. There is no Activity tab (plan 144 W1f:
+the log is seen in the server's admin TUI). Each tab is checked in the window; the device rows are
+checked on their own.
 """
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
@@ -15,16 +15,17 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
-from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
-    FolderMapping,
-    RemoteStore,
+from mtee.plugins.remote import create  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
+    BOTH,
+    DOWNLOAD_ONLY,
+    sync_direction,
 )
+from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.ui import (  # pyright: ignore[reportMissingImports]
     settings_backend,
 )
 from mtee.plugins.remote.ui.settings_backend import (  # pyright: ignore[reportMissingImports]
-    SettingsBackend,
     device_rows,
     last_seen_text,
 )
@@ -42,9 +43,11 @@ from tests.helpers.ui_plugin import (
     workspace_of,
 )
 from tests.plugins.remote.conftest import PLUGIN_DIR
-from tests.plugins.remote.helpers import FakeLibrary, make_context, press
+from tests.plugins.remote.helpers import FakeLibrary, press
+from tests.plugins.remote.records_helpers import make_sync_context, new_device_id
 
 from mtee.app import _shutdown
+from mtee.plugins.api import SettingsPage, StatusItem  # pyright: ignore[reportMissingImports]
 
 PLUGIN_ID = "remote"
 
@@ -114,7 +117,12 @@ def test_sync_tab_has_the_pull_settings_the_idle_delay_in_minutes_and_the_travel
         assert need_item(window, "remoteAutoPull").property("checked") is False
         assert need_item(window, "remoteDownloadNew").property("checked") is False
         assert need_item(window, "remoteIdleDelay").property("value") == 2
-        assert find_item(window, "remoteFetch") is not None
+        # The folder editor, Compare and Fetch are not on this tab any more (plan 143, E2b): the
+        # Sync page has the folders, Sync now and the changes waiting.
+        for retired in ("remoteFolders", "remoteGroupFolders", "remoteCompare", "remoteFetch"):
+            assert find_item(window, retired) is None, retired
+        for retired_text in ("Folders", "Compare with the server", "Changes from the server"):
+            assert retired_text not in texts, retired_text
         # Settings that travel (plan 126.7): one switch per synced setting, drawn in this tab.
         assert find_item(window, "remoteGroupTravel") is not None
         assert "Settings that travel" in texts
@@ -125,7 +133,7 @@ def test_sync_tab_has_the_pull_settings_the_idle_delay_in_minutes_and_the_travel
 
 
 def test_the_four_tabs_come_in_order_and_share_one_backend(qapp: object, tmp_path: Path) -> None:
-    """The page is Connection, Playback, Sync, Backups after About, all with the same backend."""
+    """The page is Connection, Playback, Sync, Backups after About, one backend."""
     runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
     try:
         window = window_of(runtime)
@@ -164,6 +172,36 @@ def test_the_sync_note_shows_until_the_first_match_is_done(qapp: object, tmp_pat
         backend.changed.emit()
         settle(runtime)
         assert need_item(window, "remoteSyncOff").isVisible() is False
+    finally:
+        _shutdown(runtime)
+
+
+def test_the_sync_tab_offers_the_setup_then_the_send_switch_once_set_up(
+    qapp: object, tmp_path: Path
+) -> None:
+    """Plan 141: Set up sync while sync is off; then Send this computer's changes, both ways."""
+    runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
+    try:
+        window = window_of(runtime)
+        _open_tab(runtime, window, "sync")
+        assert need_item(window, "remoteSetupSync").isVisible() is True
+        assert need_item(window, "remoteSendChanges").isVisible() is False
+
+        backend = need_item(window, "remoteSettingsSync").property("backend")
+        backend._context.settings.set(DONE_SETTING, "true")
+        backend.changed.emit()
+        settle(runtime)
+        assert need_item(window, "remoteSetupSync").isVisible() is False
+        send = need_item(window, "remoteSendChanges")
+        assert send.isVisible() is True
+        assert send.property("checked") is True
+
+        backend.setSendChanges(False)
+        settle(runtime)
+        assert sync_direction(backend._context) == DOWNLOAD_ONLY
+        assert need_item(window, "remoteSendChanges").property("checked") is False
+        backend.setSendChanges(True)
+        assert sync_direction(backend._context) == BOTH
     finally:
         _shutdown(runtime)
 
@@ -217,49 +255,38 @@ def test_last_seen_text_reads_each_age() -> None:
     assert last_seen_text("not a time", now) == "last seen at an unknown time"
 
 
-def test_the_folder_editor_asks_for_a_local_subfolder_before_the_server_one() -> None:
-    """Plan 129.1: the editor has the local subfolder field, then the server subfolder field.
+def test_the_plugin_page_has_no_activity_tab(qapp: object, tmp_path: Path) -> None:
+    """Plan 144 W1f: the Activity tab is removed; the log stays in the database."""
+    runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
+    try:
+        window = window_of(runtime)
+        cast(Any, workspace_of(runtime)).pluginsView.openDetail(PLUGIN_ID)
+        settle(runtime)
+        assert find_item(window, "settingsTab_plugin:remote.activity") is None
+        assert find_item(window, "remoteSettingsActivity") is None
+        assert "Activity" not in visible_texts(window)
+    finally:
+        _shutdown(runtime)
 
-    The folder rows only show when this computer is connected to a server, so the window test
-    cannot reach them; the editor is checked in its source, and its save in the backend below.
-    """
-    text = (PLUGIN_DIR / "remote" / "ui" / "settings_sync.qml").read_text(encoding="utf-8")
-    assert text.index('objectName: "remoteLocalSubfolder"') < text.index(
-        'objectName: "remoteSubfolder"'
-    )
-    assert 'label: "Local subfolder"' in text
-    assert 'label: "Server subfolder"' in text
-    assert (
-        "page.backend.saveFolder(folderEntry.modelData.path, page.editRootId, "
-        "page.editLocalSubpath, page.editSubpath)" in text
-    )
+
+def test_the_plugin_contributes_no_header_status_item_and_no_activity_page(tmp_path: Path) -> None:
+    """Plan 144 W1f: the header cloud icon is gone; the conflicts stay in the bell and the badge."""
+    context, _ = make_sync_context(tmp_path, FakeLibrary([], []), new_device_id())
+    service = create(context)
+    try:
+        contributions = service.contributions()
+        assert [item for item in contributions if isinstance(item, StatusItem)] == []
+        pages = [item.page_id for item in contributions if isinstance(item, SettingsPage)]
+        assert pages == ["connection", "playback", "sync", "backups"]
+    finally:
+        service.unload()
 
 
 def _run_inline(
     context: object, label: str, work: Callable[[object], Any], done: Callable[..., None], **_: Any
 ) -> None:
-    """Run a job at once and call back at once: the save is then done when the call returns."""
+    """Run a job at once and call back at once: the write is then done when the call returns."""
     done(work(None), None)
-
-
-def test_saving_a_folder_stores_its_local_subfolder_and_refuses_a_missing_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    local = tmp_path / "Music"
-    (local / "baile").mkdir(parents=True)
-    notices: list[str] = []
-    library = FakeLibrary([local], [])
-    context = dataclasses.replace(make_context(tmp_path / "plugin", library), notify=notices.append)
-    monkeypatch.setattr(settings_backend, "submit", _run_inline)
-    backend = SettingsBackend(context, MagicMock(), MagicMock(), MagicMock())
-    kept = FolderMapping(str(local), "root-1", "Incoming", "baile")
-
-    backend.saveFolder(str(local), "root-1", "baile", "Incoming")
-    assert RemoteStore(context).mappings() == [kept]
-
-    backend.saveFolder(str(local), "root-1", "nowhere", "")
-    assert notices == ["The local subfolder nowhere does not exist in this watched folder."]
-    assert RemoteStore(context).mappings() == [kept], "a refused save changes nothing"
 
 
 class _ConnectedLink:

@@ -1,14 +1,15 @@
-"""Explorer > Server: the server's roots and folders, and their tracks (plan 126.9).
+"""The server's folders in the Remote window (plan 143, E2a): the tree, and the folder tabs.
 
-The section is a ``SidebarSection`` of the Explorer. Its rows are the server roots, each with its
-folders below: a group row per folder, with its depth and the number of tracks below it (``count``).
-Every server item is listed, mapped to a folder of this computer or not (plan 140). A
-click on a folder's name opens a ``remote.folder`` tab with the tracks directly in that folder; its
-chevron folds it, and ``on_fold`` remembers the fold state. A linked track plays its local file; a
-server-only track plays through its track source (the ``TrackSource`` of the plugin, which
-downloads it).
+The section is a ``SidebarSection`` of the Remote activity (``activity.ACTIVITY_ID``), titled
+Library. Its rows are the server roots, each with its folders below: a group row per folder, with
+its depth (no song count is shown). Every server item is listed, mapped to a
+folder of this computer or not (plan 140). A click on a folder's name opens a ``remote.folder`` tab,
+whose content is a ``LibraryTracks``: the same folder view as a local Explorer folder, with the
+tracks directly in that folder. Its chevron folds it, and ``on_fold`` remembers the fold state. A
+linked track plays its local file; a server-only track plays through its track source (the
+``TrackSource`` of the plugin, which downloads it).
 
-The section itself starts collapsed when the local library has more than 2000 tracks, and expanded
+The section starts collapsed when the local library has more than 2000 tracks, and expanded
 otherwise (``starts_expanded``, read the first time the section is shown). The fold state of each
 folder is kept in the plugin settings (``explorer_folds``); a folder not named there is expanded.
 A folder reference is ``<server root id>/<folder path>``; an empty path is the root.
@@ -19,30 +20,28 @@ the same work on the calling thread.
 
 from __future__ import annotations
 
-import json
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from mtee.plugins.api import (
     Contribution,
+    LibraryTracks,
     PluginContext,
     PluginRowsModel,
     SidebarSection,
     TabHeader,
     TabKind,
     TabRequest,
-    TrackListRow,
 )
 
-from .sources import source_track_of
+from .activity import ACTIVITY_ID
 from .store import RemoteStore
 from .tasks import submit
 
 TAB_KIND = "remote.folder"
 SECTION_ID = "server"
-SECTION_TITLE = "Server"
+SECTION_TITLE = "Library"
 FOLDS_KEY = "explorer_folds"
 # The server roots and their names, stored by the catalog read: {"roots": {root_id: name}}.
 ROOTS_KEY = "server_roots"
@@ -56,7 +55,6 @@ class _Item:
 
     item_id: str
     relative_path: str
-    metadata_json: str | None
     source_track_id: str | None
     linked_track_id: str | None
 
@@ -80,7 +78,7 @@ class ServerFolders:
             SidebarSection(
                 SECTION_ID,
                 SECTION_TITLE,
-                "explorer",
+                ACTIVITY_ID,
                 self._model,
                 activate=self.activate,
                 on_fold=self.on_fold,
@@ -89,7 +87,7 @@ class ServerFolders:
             TabKind(
                 TAB_KIND,
                 self.tab_title,
-                self.tab_rows,
+                LibraryTracks(track_ids=self.track_ids),
                 header=self.tab_header,
                 icon="cloud",
             ),
@@ -156,23 +154,18 @@ class ServerFolders:
             meta=f"{_plural(len(items), 'track')} · {on_computer} on this computer",
         )
 
-    def tab_rows(self, ref: str) -> list[TrackListRow]:
-        """The tracks directly in the folder: linked ones play the local file, others the server."""
-        rows: list[TrackListRow] = []
+    def track_ids(self, ref: str) -> list[str]:
+        """The library track ids of the tracks directly in the folder (runs on a job thread).
+
+        A linked item gives its local track, a server-only one its track source. An item with
+        neither (not yet stored as a track) is left out.
+        """
+        ids: list[str] = []
         for item in self._direct(ref):
-            track = source_track_of(item.item_id, item.relative_path, _metadata(item.metadata_json))
-            rows.append(
-                TrackListRow(
-                    row_id=item.item_id,
-                    title=track.title,
-                    artist=", ".join(track.artists),
-                    album=track.album,
-                    duration_seconds=track.duration_us / 1_000_000,
-                    track_id=item.linked_track_id or item.source_track_id or "",
-                    data={"itemId": item.item_id},
-                )
-            )
-        return rows
+            track_id = item.linked_track_id or item.source_track_id
+            if track_id:
+                ids.append(str(track_id))
+        return ids
 
     # -- internals -------------------------------------------------------------------------
     def _rows(self) -> list[dict[str, Any]]:
@@ -183,17 +176,17 @@ class ServerFolders:
         """
         folded = self._state()
         names = self._root_names()
-        counts: Counter[tuple[str, tuple[str, ...]]] = Counter()
+        known: set[tuple[str, tuple[str, ...]]] = set()
         for root_id, dirs in self._all_items():
             for depth in range(len(dirs) + 1):
-                counts[(root_id, dirs[:depth])] += 1
+                known.add((root_id, dirs[:depth]))
         roots = sorted(
-            {root_id for root_id, _ in counts},
+            {root_id for root_id, _ in known},
             key=lambda root_id: (names.get(root_id, _UNNAMED).casefold(), root_id),
         )
         rows: list[dict[str, Any]] = []
         for root_id in roots:
-            folders = sorted(folder for found, folder in counts if found == root_id)
+            folders = sorted(folder for found, folder in known if found == root_id)
             for folder in folders:
                 ref = _ref(root_id, folder)
                 rows.append(
@@ -203,7 +196,6 @@ class ServerFolders:
                         "depth": len(folder),
                         "kind": "group",
                         "expanded": not folded.get(ref, False),
-                        "count": f"{counts[(root_id, folder)]:,}",
                     }
                 )
         return rows
@@ -225,7 +217,7 @@ class ServerFolders:
     def _direct(self, ref: str) -> list[_Item]:
         root_id, folder = _split(ref)
         found = self._store.connection().execute(
-            "SELECT s.item_id, s.relative_path, s.metadata_json, s.source_track_id,"
+            "SELECT s.item_id, s.relative_path, s.source_track_id,"
             " l.track_id AS linked_track_id FROM remote_server_items AS s"
             " LEFT JOIN remote_links AS l ON l.item_id = s.item_id WHERE s.root_id = ?"
             " ORDER BY s.relative_path",
@@ -235,7 +227,6 @@ class ServerFolders:
             _Item(
                 item_id=str(row["item_id"]),
                 relative_path=str(row["relative_path"]),
-                metadata_json=row["metadata_json"],
                 source_track_id=row["source_track_id"],
                 linked_track_id=row["linked_track_id"],
             )
@@ -256,16 +247,6 @@ class ServerFolders:
         if not isinstance(folded, dict):
             return {}
         return {str(key): bool(value) for key, value in folded.items()}
-
-
-def _metadata(text: str | None) -> dict[str, Any] | None:
-    if not text:
-        return None
-    try:
-        value = json.loads(text)
-    except ValueError:
-        return None
-    return value if isinstance(value, dict) else None
 
 
 def _segments(text: str) -> tuple[str, ...]:

@@ -213,3 +213,29 @@ def test_items_page_returns_the_items_the_cursor_and_the_journal_seq(
         items, next_cursor = client.items(limit=1000)
         assert [item["relative_path"] for item in items] == ["a.mp3"]
         assert next_cursor is None
+
+
+def test_likes_are_read_and_merged_through_the_client(
+    remote_server: RemoteServer,
+    make_user: Callable[[], tuple[str, str]],
+    tmp_path: Path,
+) -> None:
+    username, password = make_user()
+    source = tmp_path / "liked.mp3"
+    source.write_bytes(b"not really audio")
+    with signed_in(remote_server, username, password) as client:
+        root_id = new_root(client)
+        upload_file(client, root_id, "liked.mp3", source)
+        (item,) = client.items_page(limit=1000).items
+        item_id = item["item_id"]
+        assert client.likes() == {"revision": 0, "likes": []}
+
+        liked = client.put_likes(base_revision=0, add=[item_id])
+        assert liked["revision"] == 1
+        assert [like["item_id"] for like in liked["likes"]] == [item_id]
+
+        # The base revision 0 is stale: the removal still applies, nothing is refused.
+        merged = client.put_likes(base_revision=0, remove=[item_id])
+        assert merged["revision"] == 2
+        assert merged["likes"] == []
+        assert client.likes() == merged

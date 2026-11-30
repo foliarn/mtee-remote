@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from mtee.plugins.remote.activity import (  # pyright: ignore[reportMissingImports]
+    ACTIVITY_ID,
+)
 from mtee.plugins.remote.availability import (  # pyright: ignore[reportMissingImports]
     availability_column,
 )
@@ -35,12 +38,12 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
 from tests.plugins.remote.helpers import FakeLibrary, make_context, track
 
 from mtee.plugins.api import (
+    LibraryTracks,
     PluginContext,
     SidebarSection,
     TabHeader,
     TabKind,
     TabRequest,
-    TrackListRow,
 )
 
 ROOT = "root-1"
@@ -127,7 +130,7 @@ def _by_id(folders: ServerFolders) -> dict[str, dict[str, Any]]:
     return {row["id"]: row for row in folders.build()}
 
 
-def test_the_tree_lists_every_root_with_depth_and_counts(tree: Tree) -> None:
+def test_the_tree_lists_every_root_with_depth_and_no_counts(tree: Tree) -> None:
     rows = tree.folders.build()
 
     # The roots are sorted by name: Archive (root-2) before Music (root-1).
@@ -147,16 +150,12 @@ def test_the_tree_lists_every_root_with_depth_and_counts(tree: Tree) -> None:
         "depth": 0,
         "kind": "group",
         "expanded": True,
-        "count": "5",
     }
     assert by_id[f"{ROOT_2}/"]["name"] == "Archive"
     assert by_id[f"{ROOT_2}/Other"]["depth"] == 1
     assert by_id[f"{ROOT}/House"]["depth"] == 1
-    assert by_id[f"{ROOT}/House"]["count"] == "3"
     assert by_id[f"{ROOT}/House/Deep House"]["depth"] == 2
     assert by_id[f"{ROOT}/House/Deep House"]["name"] == "Deep House"
-    assert by_id[f"{ROOT}/House/Deep House"]["count"] == "2"
-    assert by_id[f"{ROOT}/Techno"]["count"] == "1"
 
 
 def test_a_subfolder_mapping_does_not_filter_the_tree(tree: Tree) -> None:
@@ -164,7 +163,7 @@ def test_a_subfolder_mapping_does_not_filter_the_tree(tree: Tree) -> None:
     tree.store.save_mapping(FolderMapping(str(tree.music), ROOT, "House"))
 
     assert [row["id"] for row in tree.folders.build()] == before
-    assert _by_id(tree.folders)[f"{ROOT}/House"]["count"] == "3"
+    assert "count" not in _by_id(tree.folders)[f"{ROOT}/House"]
 
 
 def test_an_unmapped_server_root_is_shown_with_its_name(tmp_path: Path) -> None:
@@ -173,8 +172,6 @@ def test_an_unmapped_server_root_is_shown_with_its_name(tmp_path: Path) -> None:
 
     by_id = _by_id(tree.folders)
     assert by_id[f"{ROOT_2}/"]["name"] == "Archive"
-    assert by_id[f"{ROOT_2}/"]["count"] == "1"
-    assert by_id[f"{ROOT}/"]["count"] == "5"
 
 
 def test_a_root_without_a_stored_name_is_called_server_library(tree: Tree) -> None:
@@ -245,45 +242,30 @@ def test_a_folder_row_opens_its_folder_tab(tree: Tree) -> None:
     assert tree.folders.activate("") is None
 
 
-def test_the_section_and_the_tab_kind_are_contributed(tree: Tree) -> None:
+def test_the_section_is_in_the_remote_window_and_the_tab_is_a_library_view(tree: Tree) -> None:
     contributions = tree.folders.contributions()
     section = next(item for item in contributions if isinstance(item, SidebarSection))
     assert section.section_id == SECTION_ID == "server"
-    assert section.title == "Server"
-    assert section.activity == "explorer"
+    assert section.title == "Library"
+    assert section.activity == ACTIVITY_ID == "remote"
     assert section.model is tree.folders.model
     kind = next(item for item in contributions if isinstance(item, TabKind))
     assert kind.kind == TAB_KIND == "remote.folder"
+    assert isinstance(kind.content, LibraryTracks)
+    assert kind.content.track_ids == tree.folders.track_ids
 
 
-def test_a_folder_tab_lists_only_the_tracks_directly_in_it(tree: Tree) -> None:
-    rows = tree.folders.tab_rows(f"{ROOT}/House")
-    assert [row.row_id for row in rows] == ["i3"]
-
-
-def test_a_linked_track_plays_its_local_track_and_a_server_only_one_its_source(
-    tree: Tree,
-) -> None:
+def test_a_folder_tab_is_given_the_tracks_directly_in_it(tree: Tree) -> None:
     _link(tree.store, "t0", "i1")
     source = show_as_server_only(tree.context, tree.store, "i2", "House/Deep House/b.flac", None)
 
-    rows = {row.row_id: row for row in tree.folders.tab_rows(f"{ROOT}/House/Deep House")}
-    assert set(rows) == {"i1", "i2"}
-    assert all(isinstance(row, TrackListRow) for row in rows.values())
-    assert rows["i1"].track_id == "t0"
-    assert rows["i2"].track_id == source != ""
-    # The tags of the server come from the snapshot of the item.
-    assert rows["i1"].title == "Warm Static"
-    assert rows["i1"].artist == "Loop Foundry"
-    assert rows["i1"].album == "Loops"
-    assert rows["i1"].duration_seconds == pytest.approx(252.0)
-    # Without a snapshot the file name is the title.
-    assert rows["i2"].title == "b"
+    # i1 and i2 are in Deep House; i3 sits in House and has no track yet, so it is left out.
+    assert sorted(tree.folders.track_ids(f"{ROOT}/House/Deep House")) == sorted(["t0", source])
+    assert tree.folders.track_ids(f"{ROOT}/House") == []
 
 
-def test_a_server_only_track_without_a_source_yet_is_unavailable(tree: Tree) -> None:
-    rows = {row.row_id: row for row in tree.folders.tab_rows(f"{ROOT}/House/Deep House")}
-    assert rows["i2"].track_id == ""
+def test_a_server_only_song_without_a_source_yet_is_not_given(tree: Tree) -> None:
+    assert tree.folders.track_ids(f"{ROOT}/House/Deep House") == []
 
 
 def test_the_folder_tab_header_names_the_folder_and_counts_the_tracks(tree: Tree) -> None:
@@ -299,7 +281,7 @@ def test_the_folder_tab_header_names_the_folder_and_counts_the_tracks(tree: Tree
     assert tree.folders.tab_title(f"{ROOT}/") == "Music"
 
 
-def test_the_availability_badge_shows_on_folder_tabs_by_default(tree: Tree) -> None:
+def test_plugin_columns_are_not_default_in_the_folder_view(tree: Tree) -> None:
     column = availability_column(tree.context, tree.store)
-    assert "remote.folder" in column.default_visible_for
+    assert "remote.folder" not in column.default_visible_for
     assert "playlist" in column.default_visible_for

@@ -1,26 +1,21 @@
-"""The Remote activity: the sidebar pane of the plugin (plan 126.9).
+"""The Remote activity: the tool window of the left dock (plan 143, E2a).
 
-The pane has four sections, each a ``PluginRowsModel`` that ``RemoteActivity.refresh`` rebuilds
-from the plugin's own tables:
+The window has a header and a body. The header has the cog (the plugin's Connection page) and
+**Sync**: it opens the Sync page (its own tab), and when this computer is connected and sync is set
+up, it also runs one pass of the engine that sends and a fetch of the changes of the other devices.
+The body is the server folder tree (``explorer.ServerFolders``, a section of this activity).
 
-- **Changes**: the queue of the sync (uploads, replacements and moves). A blocked or failed entry is
-  in the warning tone. The section action Apply sends the queue now (``SyncEngine.apply_pending``).
-- **Conflicts**: the open conflicts, with their reason. A click opens the conflict's tab.
-- **Backups**: the ten newest backups of the server. The list is read by a job, at most every ten
-  minutes, while the computer is connected.
-- **Activity log**: the last 100 lines of ``remote_log``, newest first; a warning or an error is in
-  the warning tone.
+The foot is one line, and only when something needs it: Not connected, Offline, the first match
+running, the conflicts that wait, or a send in progress with the uploads left.
+Connected and idle, the foot is empty. The window badge is the open conflicts plus the blocked
+operations.
 
-The header has Sync now (a pass of the engine) and Fetch (``SyncEngine.fetch_now``).
+The row models of the Changes, Conflicts, Backups and Activity log lists stay here, rebuilt by
+``RemoteActivity.refresh`` from the plugin's own tables: the Sync page reads them (``model``,
+``log_rows``). They are no sections of the window any more.
 
-The pane is a tool window of the left dock (MTEE 0.3.0). Its foot says where the sync stands: the
-connection (the status icon of the header shows its text only on hover), then the mode and what
-waits. An offline or failed connection is in the warning tone.
-
-The counts are read by the core on ``refresh_ui``: the Changes section counts the operations to send
-and the blocked ones, the Conflicts section counts the open conflicts, and the activity badge is the
-open conflicts plus the blocked operations. Apply is a text button, drawn in Manual mode only. The
-plugin asks for a refresh of the interface only when one of those values changed.
+The counts are read by the core on ``refresh_ui``; the plugin asks for a refresh only when one of
+those values changed.
 """
 
 from __future__ import annotations
@@ -36,15 +31,16 @@ from mtee.plugins.api import (
     PluginActivity,
     PluginContext,
     PluginRowsModel,
-    SidebarSection,
 )
 
 from .backups import backup_rows
 from .conflicts import MORE_ID, ConflictFeature
+from .connection import OFFLINE_TEXT, conflicts_text
 from .engine import CONNECTED, MANUAL, SyncEngine, SyncLink, sync_mode
-from .first_match import sync_is_set_up
+from .first_match import FirstMatchController, sync_is_set_up
 from .push import BLOCKED, PENDING, failed_count
 from .store import RemoteStore
+from .suggest import Suggestion, strong, suggest_mappings
 from .tasks import submit
 
 ACTIVITY_ID = "remote"
@@ -64,13 +60,24 @@ VERBS = {"upload": "Upload", "replace": "Replace", "move": "Move"}
 UP_TO_DATE = "Everything is up to date"
 SHOWN_CHANGES = 50
 MORE_CHANGES_ID = "more_changes"
-NOT_CONNECTED_FOOT = ("Not connected.", "Connect: Plugins > MTEE Remote.")
-SYNC_OFF_FOOT = "Sync is off"
+SYNC_OFF_ID = "sync-off"
+UP_TO_DATE_ID = "up_to_date"
+# The Sync page: a tab of the plugin, opened by the window's Sync button and the Sync page's own.
+SYNC_PAGE_KIND = "remote.sync"
 SYNC_OFF_ROW = {
-    "id": "sync-off",
-    "name": "Sync is off. Set it up in Plugins > MTEE Remote, Sync tab.",
+    "id": SYNC_OFF_ID,
+    "name": "Sync is off. Set it up on the Sync page.",
 }
+# The row that suggests a watched folder for the server's music (plan 141, idea 2).
+SUGGEST_ID = "suggest"
+SETTINGS_ACTION_ID = "settings"
+SETTINGS_PAGE = "connection"
+SYNC_ACTION_ID = "sync"
+SYNC_LABEL = "Sync"
+NOT_CONNECTED_TEXT = "Not connected"
 WARNING_STATES = ("offline", "error")
+FIRST_SYNC_TEXT = "First sync · comparing"
+SYNCING_TEXT = "Syncing · {count:,} left"
 
 
 class ActivityLink(SyncLink, Protocol):
@@ -81,7 +88,7 @@ class ActivityLink(SyncLink, Protocol):
 
 
 class RemoteActivity:
-    """The rows of the Remote activity, and the header and section actions of its pane."""
+    """The rows of the Remote activity (its models and foot) and the actions of its header."""
 
     def __init__(
         self,
@@ -90,12 +97,14 @@ class RemoteActivity:
         engine: SyncEngine,
         conflicts: ConflictFeature,
         link: ActivityLink,
+        first_match: FirstMatchController | None = None,
     ) -> None:
         self._context = context
         self._store = store
         self._engine = engine
         self._conflicts = conflicts
         self._link = link
+        self._first_match = first_match
         self._models: dict[str, PluginRowsModel] = {
             CHANGES_ID: PluginRowsModel(),
             CONFLICTS_ID: PluginRowsModel(),
@@ -108,56 +117,31 @@ class RemoteActivity:
         self._reading_backups = False
         # The values the core showed on its last refresh; a change asks for a new one.
         self._shown: tuple[int, int, int, bool, bool] | None = None
+        # The folder suggestions, read in a job while sync is off; keyed by the server's song count.
+        self._suggestions: list[Suggestion] = []
+        self._suggest_key: int | None = None
+        self._suggesting = False
 
     def contributions(self) -> Sequence[Contribution]:
-        """The activity and its four sections, as the plugin's factory returns them."""
+        """The window: its header actions and foot. Its body is the folder section (explorer)."""
         return [
             PluginActivity(
                 ACTIVITY_ID,
                 ACTIVITY_TITLE,
                 ACTIVITY_ICON,
                 actions=(
-                    PaneAction("sync", "Sync now", "repeat", self._engine.request_pass),
-                    PaneAction("fetch", "Fetch", "arrow-down", self._engine.fetch_now),
+                    PaneAction(SETTINGS_ACTION_ID, "Settings", "settings", self._open_settings),
+                    PaneAction(
+                        SYNC_ACTION_ID,
+                        "Sync",
+                        "repeat",
+                        self._on_sync,
+                        label=SYNC_LABEL,
+                    ),
                 ),
                 foot=self._foot,
                 badge=self._attention,
             ),
-            SidebarSection(
-                CHANGES_ID,
-                "Changes",
-                ACTIVITY_ID,
-                self._models[CHANGES_ID],
-                actions=(
-                    PaneAction(
-                        "apply",
-                        "Apply pending changes",
-                        "check",
-                        self._engine.apply_pending,
-                        label="Apply",
-                        visible=self._is_manual,
-                    ),
-                    PaneAction(
-                        "retry",
-                        "Send the failed changes again",
-                        "repeat",
-                        self._engine.retry_failed,
-                        label="Retry",
-                        visible=self._has_failed,
-                    ),
-                ),
-                count=self._queued,
-            ),
-            SidebarSection(
-                CONFLICTS_ID,
-                "Conflicts",
-                ACTIVITY_ID,
-                self._models[CONFLICTS_ID],
-                activate=self._conflicts.run_waiting,
-                count=self._conflicts.open_count,
-            ),
-            SidebarSection(BACKUPS_ID, "Backups", ACTIVITY_ID, self._models[BACKUPS_ID]),
-            SidebarSection(LOG_ID, "Activity log", ACTIVITY_ID, self._models[LOG_ID]),
         ]
 
     def model(self, section_id: str) -> PluginRowsModel:
@@ -168,12 +152,13 @@ class RemoteActivity:
         return self._foot
 
     def refresh(self) -> None:
-        """Read the four sections again; a backup list older than ten minutes is read again too."""
+        """Read the row models again; a backup list older than ten minutes is read again too."""
         conn = self._store.connection()
+        self._read_suggestions_if_due()
         self._models[CHANGES_ID].replace(self._change_rows())
         self._models[CONFLICTS_ID].replace(self._conflict_rows())
         self._models[BACKUPS_ID].replace(self._backup_rows())
-        self._models[LOG_ID].replace(self._log_rows(conn))
+        self._models[LOG_ID].replace(log_rows(conn))
         self._foot.replace(self._foot_rows())
         self._read_backups_if_due()
         # A move from pending to blocked keeps the queue count and changes the badge: compare all.
@@ -201,16 +186,6 @@ class RemoteActivity:
         )
         return int(row["n"])
 
-    def _server_songs(self) -> str:
-        """The server library's song count, as the foot writes it: ``1 song``, ``1,204 songs``."""
-        row = (
-            self._store.connection()
-            .execute("SELECT COUNT(*) AS n FROM remote_server_items")
-            .fetchone()
-        )
-        count = int(row["n"])
-        return f"{count:,} {'song' if count == 1 else 'songs'}"
-
     def _attention(self) -> int:
         """The activity badge: the open conflicts and the blocked operations."""
         return self._conflicts.open_count() + self._blocked()
@@ -228,6 +203,57 @@ class RemoteActivity:
 
     def _is_manual(self) -> bool:
         return sync_mode(self._context) == MANUAL
+
+    def _open_settings(self) -> None:
+        """The cog: the plugin's Connection page."""
+        self._context.open_plugin_page(SETTINGS_PAGE)
+
+    def _on_sync(self) -> None:
+        """The Sync button: open the Sync page, then sync when this computer can.
+
+        The page says what is missing (Offline, Not connected, Set up sync), so nothing is announced
+        here. Connected and set up, ``fetch_now`` sends what changed (a quick pass) and brings the
+        server's changes.
+        """
+        self._context.open_tab(SYNC_PAGE_KIND, "")
+        if self._link.state != CONNECTED or not sync_is_set_up(self._context):
+            return
+        self._engine.fetch_now()
+
+    def _server_count(self) -> int:
+        row = self._store.connection().execute("SELECT COUNT(*) AS n FROM remote_server_items")
+        return int(row.fetchone()["n"])
+
+    def _read_suggestions_if_due(self) -> None:
+        """Read the folder suggestions in a job while sync is off, once the server's songs changed.
+
+        ``refresh`` runs on the graphical thread, so the scan of the watched folders never runs
+        there: the job reads, and its callback refreshes the rows.
+        """
+        if sync_is_set_up(self._context):
+            self._suggestions = []
+            return
+        key = self._server_count()
+        if self._suggesting or key == self._suggest_key:
+            return
+        self._suggesting = True
+        self._suggest_key = key
+        context = self._context
+        store = self._store
+        submit(
+            context,
+            "Looking for the server's folders",
+            lambda _job: suggest_mappings(context, store),
+            self._on_suggested,
+            visible=False,
+        )
+
+    def _on_suggested(self, result: list[Suggestion] | None, error: BaseException | None) -> None:
+        self._suggesting = False
+        if error is not None or result is None:
+            return
+        self._suggestions = result
+        self.refresh()
 
     def set_backups(self, raw: Sequence[dict[str, Any]]) -> None:
         """Keep the server's backup list (newest first, as the server sends it) and show it."""
@@ -252,8 +278,19 @@ class RemoteActivity:
         ).fetchall()
         if not found:
             if not sync_is_set_up(self._context):
-                return [dict(SYNC_OFF_ROW)]
-            return [{"id": "up_to_date", "name": UP_TO_DATE, "icon": "check", "tone": "secondary"}]
+                # A strong suggestion comes first: one row, before the sync-off sentence.
+                waiting: list[dict[str, Any]] = []
+                for suggestion in strong(self._suggestions)[:1]:
+                    waiting.append(
+                        {
+                            "id": SUGGEST_ID,
+                            "name": f"{suggestion.local_name} looks like the server's music"
+                            " · Set up sync",
+                        }
+                    )
+                waiting.append(dict(SYNC_OFF_ROW))
+                return waiting
+            return [{"id": UP_TO_DATE_ID, "name": UP_TO_DATE, "icon": "check", "tone": "secondary"}]
         total = int(
             conn.execute(
                 f"SELECT COUNT(*) AS n FROM remote_queue WHERE state IN ({placeholders})",
@@ -274,29 +311,27 @@ class RemoteActivity:
         return rows
 
     def _foot_rows(self) -> list[dict[str, Any]]:
-        """The connection line, then the mode and what waits (the foot of the pane).
+        """The one line the window says when something needs it; no line when idle and connected.
 
-        Not connected, the foot says where to connect instead of the mode. With sync not set up,
-        the foot names the server library (its song count) and says that sync is off. The lines
-        stay short: the dock is 220 px wide at least, and a longer line is elided.
+        The first that applies wins: Not connected, Offline (or an error), the conflicts that wait,
+        the first match running, then a send in progress with the uploads left. The line stays
+        short: the dock is 220 px wide at least.
         """
         state = self._link.state
         if state == "disconnected":
-            return [{"text": text, "tone": "muted"} for text in NOT_CONNECTED_FOOT]
-        tone = "warning" if state in WARNING_STATES else "secondary"
-        connection = {"text": self._link.state_text or state.capitalize(), "tone": tone}
-        if not sync_is_set_up(self._context):
-            return [
-                connection,
-                {"text": f"Server library · {self._server_songs()}", "tone": "muted"},
-                {"text": SYNC_OFF_FOOT, "tone": "muted"},
-            ]
-        queued = self._queued()
-        if self._is_manual():
-            mode = f"Manual sync · {queued:,} to apply" if queued else "Manual sync"
-        else:
-            mode = f"Auto sync · {queued:,} to send" if queued else "Auto sync"
-        return [connection, {"text": mode, "tone": "muted"}]
+            return [{"text": NOT_CONNECTED_TEXT, "tone": "muted"}]
+        if state in WARNING_STATES:
+            return [{"text": OFFLINE_TEXT, "tone": "warning"}]
+        conflicts = self._conflicts.open_count()
+        if conflicts:
+            return [{"text": conflicts_text(conflicts), "tone": "warning"}]
+        if self._first_match is not None and self._first_match.running:
+            return [{"text": FIRST_SYNC_TEXT, "tone": "muted"}]
+        # The engine is sending the queue now: the uploads that wait are counted here.
+        waiting = self._engine.pending
+        if self._engine.busy and waiting > 0:
+            return [{"text": SYNCING_TEXT.format(count=waiting), "tone": "secondary"}]
+        return []
 
     def _titles(self, track_ids: Sequence[str]) -> dict[str, str]:
         ids = list(dict.fromkeys(track_ids))
@@ -332,23 +367,6 @@ class RemoteActivity:
             for row in backup_rows(self._backups[:RECENT_BACKUPS], {})
         ]
 
-    def _log_rows(self, conn: sqlite3.Connection) -> list[dict[str, Any]]:
-        found = conn.execute(
-            "SELECT log_id, at_utc, level, text FROM remote_log ORDER BY log_id DESC LIMIT ?",
-            (LOG_LINES,),
-        ).fetchall()
-        rows: list[dict[str, Any]] = []
-        for row in found:
-            entry: dict[str, Any] = {
-                "id": str(row["log_id"]),
-                "name": str(row["text"]),
-                "count": _clock(str(row["at_utc"])),
-            }
-            if row["level"] in WARNING_LEVELS:
-                entry.update(tone="warning", icon="alert")
-            rows.append(entry)
-        return rows
-
     # -- backups ---------------------------------------------------------------------------
     def _read_backups_if_due(self) -> None:
         """Read the server's backup list in a job, when connected and the last read is old."""
@@ -379,6 +397,28 @@ class RemoteActivity:
             self._context.log.warning("Reading the backups failed: %s", error)
             return
         self.set_backups(result or [])
+
+
+def log_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+    """The activity log, newest first, ``LOG_LINES`` at most; a warning or an error is a warning.
+
+    The log is kept for the record; no screen of the desktop shows it.
+    """
+    found = conn.execute(
+        "SELECT log_id, at_utc, level, text FROM remote_log ORDER BY log_id DESC LIMIT ?",
+        (LOG_LINES,),
+    ).fetchall()
+    rows: list[dict[str, Any]] = []
+    for row in found:
+        entry: dict[str, Any] = {
+            "id": str(row["log_id"]),
+            "name": str(row["text"]),
+            "count": _clock(str(row["at_utc"])),
+        }
+        if row["level"] in WARNING_LEVELS:
+            entry.update(tone="warning", icon="alert")
+        rows.append(entry)
+    return rows
 
 
 def _clock(text: str) -> str:

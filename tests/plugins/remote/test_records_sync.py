@@ -10,12 +10,16 @@ from __future__ import annotations
 import dataclasses
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
-from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.client import (  # pyright: ignore[reportMissingImports]
+    ApiError,
+    RemoteClient,
+)
 from mtee.plugins.remote.conflicts import (  # pyright: ignore[reportMissingImports]
     KEEP_BOTH,
     KEEP_LOCAL,
@@ -36,9 +40,11 @@ from mtee.plugins.remote.records import (  # pyright: ignore[reportMissingImport
     push_settings,
     push_track_data,
     set_travel,
+    sync_likes,
     sync_playlists,
     track_of_item,
     travel_rows,
+    watch_likes,
 )
 from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     FolderMapping,
@@ -533,3 +539,141 @@ def test_the_travel_switches_follow_the_synced_keys(pair: Pair) -> None:
     assert switched["profile/display_name"] is True
     with pytest.raises(ValueError):
         set_travel(pair.a.context, "analysis/settings", True)
+
+
+# -- likes (plan 143 F) ---------------------------------------------------------------------------
+def test_a_like_reaches_the_other_device_and_an_unlike_comes_back(
+    pair: Pair, sources: dict[str, Path]
+) -> None:
+    first = share_one_track(pair, sources)
+    item_id = item_of(pair.a, first)
+    pair.a.context.likes.set_liked([first], True)
+    assert sync_likes(pair.a.context, pair.a.store, pair.a.client) == 1
+    assert pair.a.client.likes()["likes"][0]["item_id"] == item_id
+
+    fetch(pair.b)  # the journal says "likes": pulled once the pages are read
+    b_track = track_of_item(pair.b.store, item_id)
+    assert b_track is not None
+    assert b_track in pair.b.context.likes.liked_ids()
+    # What B received is not sent back.
+    assert sync_likes(pair.b.context, pair.b.store, pair.b.client) == 0
+
+    pair.b.context.likes.set_liked([b_track], False)
+    assert sync_likes(pair.b.context, pair.b.store, pair.b.client) == 1
+    fetch(pair.a)
+    assert first not in pair.a.context.likes.liked_ids()
+
+
+def test_a_local_only_track_like_is_not_sent(pair: Pair, sources: dict[str, Path]) -> None:
+    local_only = add_file(pair.a, "local.flac", sources["other"])
+    pair.a.context.likes.set_liked([local_only], True)
+
+    assert sync_likes(pair.a.context, pair.a.store, pair.a.client) == 0
+    assert pair.a.client.likes()["likes"] == []
+
+
+def test_a_like_on_a_server_only_track_syncs(pair: Pair, sources: dict[str, Path]) -> None:
+    first = share_one_track(pair, sources)
+    item_id = item_of(pair.a, first)
+    b_track = track_of_item(pair.b.store, item_id)
+    assert b_track is not None  # B holds the server-only track of the item
+
+    pair.b.context.likes.set_liked([b_track], True)
+    assert sync_likes(pair.b.context, pair.b.store, pair.b.client) == 1
+    fetch(pair.a)
+    assert first in pair.a.context.likes.liked_ids()
+
+
+def test_download_only_sends_nothing_and_keeps_the_like_pending(
+    pair: Pair, sources: dict[str, Path]
+) -> None:
+    first = share_one_track(pair, sources)
+    pair.a.context.likes.set_liked([first], True)
+
+    assert sync_likes(pair.a.context, pair.a.store, pair.a.client, send=False) == 0
+    assert pair.a.client.likes()["likes"] == []
+
+    assert sync_likes(pair.a.context, pair.a.store, pair.a.client) == 1
+    assert [entry["item_id"] for entry in pair.a.client.likes()["likes"]] == [
+        item_of(pair.a, first)
+    ]
+
+
+def test_watch_likes_reports_a_plugin_like_and_stops_when_asked(
+    pair: Pair, sources: dict[str, Path], qapp: object
+) -> None:
+    first = share_one_track(pair, sources)
+    heard: list[str] = []
+    stop = watch_likes(pair.a.context, lambda: heard.append("changed"))
+    assert stop is not None
+
+    pair.a.context.likes.set_liked([first], True)
+    deadline = time.monotonic() + 5
+    while not heard and time.monotonic() < deadline:
+        qapp.processEvents()  # type: ignore[attr-defined]
+        time.sleep(0.01)
+    assert heard
+
+    stop()
+    pair.a.context.likes.set_liked([first], False)
+    qapp.processEvents()  # type: ignore[attr-defined]
+    assert len(heard) == 1
+
+
+class _RefusingServer:
+    """The client of a device whose server refuses one item (404), as an unknown item is refused."""
+
+    def __init__(self, client: RemoteClient, refused_item: str) -> None:
+        self._client = client
+        self._refused = refused_item
+
+    def likes(self) -> dict[str, Any]:
+        return self._client.likes()
+
+    def put_likes(
+        self, base_revision: int | None, add: Sequence[str] = (), remove: Sequence[str] = ()
+    ) -> dict[str, Any]:
+        if self._refused in add:
+            raise ApiError(404, "not_found", "The item is not on this account.")
+        return self._client.put_likes(base_revision, add=add, remove=remove)
+
+
+def test_a_server_only_like_whose_row_is_forgotten_is_not_removed(
+    pair: Pair, sources: dict[str, Path]
+) -> None:
+    first = share_one_track(pair, sources)
+    item_id = item_of(pair.a, first)
+    b_track = track_of_item(pair.b.store, item_id)
+    assert b_track is not None
+    pair.b.context.likes.set_liked([b_track], True)
+    assert sync_likes(pair.b.context, pair.b.store, pair.b.client) == 1
+
+    # The catalog row of the server-only track is forgotten (a disconnect, or a catalog not read).
+    with pair.b.store.transaction() as conn:
+        conn.execute("DELETE FROM remote_server_items WHERE item_id = ?", (item_id,))
+    assert track_of_item(pair.b.store, item_id) is None
+
+    assert sync_likes(pair.b.context, pair.b.store, pair.b.client) == 0
+    server_items = {entry["item_id"] for entry in pair.b.client.likes()["likes"]}
+    assert item_id in server_items
+
+
+def test_a_404_on_one_unknown_item_does_not_block_the_others(
+    pair: Pair, sources: dict[str, Path]
+) -> None:
+    first = share_one_track(pair, sources)
+    refused = add_file(pair.a, "refused.flac", sources["other"])
+    push_files(pair.a)
+    refused_item = item_of(pair.a, refused)
+    first_item = item_of(pair.a, first)
+    pair.a.context.likes.set_liked([first, refused], True)
+    server = _RefusingServer(pair.a.client, refused_item)
+
+    assert sync_likes(pair.a.context, pair.a.store, server) == 1
+    on_server = {entry["item_id"] for entry in pair.a.client.likes()["likes"]}
+    assert first_item in on_server
+    assert refused_item not in on_server
+
+    # The refused item stays pending: it is not agreed, so it is not removed either.
+    assert sync_likes(pair.a.context, pair.a.store, server) == 0
+    assert refused_item not in {entry["item_id"] for entry in pair.a.client.likes()["likes"]}

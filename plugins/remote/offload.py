@@ -10,9 +10,11 @@ What the person sees:
   skipped and nothing moves.
 - **Delete everywhere**: the local file goes to the Recycle Bin and the server copy to the server
   trash. A track that exists only on the server goes to the server trash.
-- **Download** turns a server-only track back into a file of this computer under the same
-  ``track_id``, in the folder of its mapping. A copy the player kept in the cache is reused when its
-  SHA-256 is the one the server reports.
+- **Make available offline** (the action id stays ``download``) turns a server-only track back into
+  a file of this computer under the same ``track_id``, in the folder of its mapping. When that
+  server folder has no mapping yet, the person first picks a watched folder for it
+  (``ui/offline_folder``). A copy the player kept in the cache is reused when its SHA-256 is the one
+  the server reports.
 
 Nothing here deletes a file permanently. A file of this computer leaves only through the core's
 Recycle Bin path, and a server copy only into the server trash (the administrator empties it).
@@ -21,6 +23,7 @@ Recycle Bin path, and a server copy only into the server trash (the administrato
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import sqlite3
 from collections.abc import Mapping, Sequence
@@ -37,14 +40,17 @@ from mtee.plugins.api import (
     TrackAction,
 )
 
+from .analysis import ANALYSE_ACTION, ANALYSE_JOB_LABEL, ANALYSE_LABEL, request_analysis
 from .availability import REMOTE, SYNCED, availability_of
 from .cache import ext_of, open_cache
 from .client import ApiError, DownloadError, NetworkError, RemoteClient
 from .fetch import _folder_of, _location
 from .hashing import hash_tracks
-from .sources import source_track_of
+from .offline import unmapped_roots
+from .sources import server_row, source_track_of
 from .store import CachedHashes, FolderMapping, RemoteStore, insert_link, write_log
 from .tasks import submit
+from .ui.offline_folder_backend import OFFLINE_DIALOG_ID, OfflineFolderBackend
 
 LINKED = "linked"
 SERVER_ONLY = "server_only"
@@ -54,6 +60,7 @@ REMOVE_LOCAL = "remove_local"
 DELETE_EVERYWHERE = "delete_everywhere"
 FREE_UP_ACTION = "free_up_space"
 DOWNLOAD_ACTION = "download"
+OFFLINE_LABEL = "Make available offline"
 GROUP = "Remote"
 INCOMING_DIR = "incoming"
 
@@ -199,6 +206,13 @@ class OffloadService:
         self._context = context
         self._store = store
         self._link = link
+        # The folder question of "Make available offline" (plan 141); it starts the download.
+        self._offline = OfflineFolderBackend(context, store, self._start_download)
+
+    @property
+    def offline(self) -> OfflineFolderBackend:
+        """The backend of the ``offline_folder`` dialog, which the plugin declares."""
+        return self._offline
 
     def delete_choices(self) -> DeleteChoices:
         return DeleteChoices(offer=self._offer, run=self._run)
@@ -214,10 +228,17 @@ class OffloadService:
             ),
             TrackAction(
                 DOWNLOAD_ACTION,
-                "Download",
+                OFFLINE_LABEL,
                 GROUP,
                 run=self._download,
                 enabled_fn=self._download_enabled,
+            ),
+            TrackAction(
+                ANALYSE_ACTION,
+                ANALYSE_LABEL,
+                GROUP,
+                run=self._analyse,
+                enabled_fn=self._analyse_enabled,
             ),
         ]
 
@@ -253,9 +274,26 @@ class OffloadService:
         return all(states.get(track_id) == REMOTE for track_id in ids)
 
     def _download(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Make the selected server tracks available offline (plan 141).
+
+        A server folder with no watched folder yet asks once where its copies go; nothing is
+        downloaded before that. The other selections download at once.
+        """
         ids = _ids_of(rows)
         if not ids:
             return
+        if self._link.client() is None:
+            self._context.notify("Connect to MTEE Remote first.")
+            return
+        missing = unmapped_roots(self._store, _roots_of(self._store, ids))
+        if missing:
+            self._offline.ask(ids, sorted(missing))
+            self._context.open_dialog(OFFLINE_DIALOG_ID, "")
+            return
+        self._start_download(ids)
+
+    def _start_download(self, ids: list[str]) -> None:
+        """Download the server-only tracks of ``ids`` in a job; the folders are mapped by now."""
         client = self._link.client()
         if client is None:
             self._context.notify("Connect to MTEE Remote first.")
@@ -272,6 +310,40 @@ class OffloadService:
         # The job ends with the sentence of ``download_tracks``, or the readable error.
         del result, error
         self._context.availability_changed(None)
+        self._context.refresh_ui()
+
+    def _analyse_enabled(self, rows: Sequence[Mapping[str, Any]]) -> bool:
+        """Shown for server-only songs: the server analyses those (plan 144, W2a)."""
+        ids = _ids_of(rows)
+        if not ids:
+            return False
+        return set(_items_of_sources(self._store, ids)) == set(ids)
+
+    def _analyse(self, rows: Sequence[Mapping[str, Any]]) -> None:
+        """Queue the selected server songs first on the server, in a job."""
+        ids = _ids_of(rows)
+        if not ids:
+            return
+        client = self._link.client()
+        if client is None:
+            self._context.notify("Connect to MTEE Remote first.")
+            return
+        items = _items_of_sources(self._store, ids)
+        item_ids = [items[track_id] for track_id in ids if track_id in items]
+        if not item_ids:
+            return
+        submit(
+            self._context,
+            ANALYSE_JOB_LABEL,
+            lambda job: request_analysis(client, job, item_ids),
+            self._analysed,
+            summary=lambda text: text,
+        )
+
+    def _analysed(self, result: str | None, error: BaseException | None) -> None:
+        # The job ends with the sentence of ``request_analysis``, or the readable error. The
+        # results arrive as track data on the next fetch.
+        del result, error
         self._context.refresh_ui()
 
 
@@ -337,7 +409,10 @@ def _remove_local(
         item_id = str(linked[track_id]["item_id"])
         item = items[track_id]
         relative = str(item["relative_path"])
-        entry = source_track_of(item_id, relative, item.get("metadata"))
+        # The server row carries the duration merged into the tags and the size (plan 143).
+        row = server_row(item)
+        metadata = json.loads(row.metadata_json) if row.metadata_json else None
+        entry = source_track_of(item_id, relative, metadata, size_bytes=row.size_bytes or None)
         try:
             context.track_sources.adopt(track_id, entry)
         except ValueError as error:
@@ -590,3 +665,16 @@ def _chunks(values: Sequence[str]) -> list[list[str]]:
 
 def _marks(values: Sequence[str]) -> str:
     return ", ".join("?" for _ in values)
+
+
+def _roots_of(store: RemoteStore, track_ids: Sequence[str]) -> set[str]:
+    """The server roots of the server-only tracks among ``track_ids``."""
+    roots: set[str] = set()
+    for chunk in _chunks(track_ids):
+        found = store.connection().execute(
+            "SELECT DISTINCT root_id FROM remote_server_items"
+            f" WHERE source_track_id IN ({_marks(chunk)})",
+            chunk,
+        )
+        roots.update(str(row["root_id"]) for row in found.fetchall())
+    return roots

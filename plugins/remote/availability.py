@@ -170,10 +170,9 @@ def availability_column(
         text, tone = _BADGES[state]
         return CellValue(text=text, tone=tone)
 
-    # The Server folder tabs of the Explorer show the badge too (plan 126.9, explorer.TAB_KIND).
-    return TrackColumn(
-        COLUMN_ID, COLUMN_TITLE, value_of, default_visible_for=("playlist", "remote.folder")
-    )
+    # The folder tabs of the Remote window are local folder views: plugin columns are not offered
+    # there, so the badge shows in the playlists only by default.
+    return TrackColumn(COLUMN_ID, COLUMN_TITLE, value_of, default_visible_for=("playlist",))
 
 
 def _paths_of(context: PluginContext, track_ids: Iterable[str]) -> dict[str, str]:

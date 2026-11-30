@@ -8,8 +8,9 @@ corrections (``context.track_data``, with its change log) and the allow-listed s
 writes an audio file.
 
 Push (in each pass that sends, so in Auto mode and after Apply) sends this device's play events, its
-playlists, the track data layers that changed and the synced settings that changed. Pull (on a
-fetch, when the journal has ``play_events``, ``playlist``, ``track_data`` or ``settings``) brings in
+playlists, its likes (``context.likes``), the track data layers that changed and the synced settings
+that changed. Pull (on a fetch, when the journal has ``play_events``, ``playlist``, ``likes``,
+``track_data`` or ``settings``) brings in
 the other devices' records. A track is matched with an item through ``remote_links`` or, for a
 server-only track, through ``remote_server_items.source_track_id``. A playlist is synced only when
 each of its entries is on the server. A record that was received is remembered (its revision or its
@@ -22,8 +23,10 @@ import contextlib
 import dataclasses
 import hashlib
 import json
+import time
 import uuid
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from typing import Any, TypeVar
 
@@ -31,6 +34,7 @@ from mtee.domain.jobs import JobCancelledError
 from mtee.plugins.api import (
     CapabilityUnavailableError,
     CreditCorrection,
+    JobContext,
     PlayLogEvent,
     PluginContext,
     SettingNotSyncedError,
@@ -40,7 +44,10 @@ from mtee.plugins.api import (
 )
 
 from .client import ApiError, NetworkError, RemoteClient
+from .direction import DOWNLOAD_ONLY, sync_direction
+from .first_match import sync_is_set_up
 from .store import CONFLICT_OPEN, RemoteStore, insert_conflict, utc_now, write_log
+from .waveforms import layer_of_waveform, waveform_of_layer
 
 T = TypeVar("T")
 
@@ -51,8 +58,10 @@ PLAY_PAGE = 500
 # of the last pass (a track linked after it is checked in full, see push_track_data).
 TRACK_DATA_CURSOR = "track_data_local"
 TRACK_LINK_CURSOR = "track_data_linked_at"
+# The position in the core's waveform table (the time each waveform was computed or stored).
+WAVEFORM_CURSOR = "waveform_computed_at"
 TRACK_DATA_PAGE = 500
-LAYERS = ("analysis", "loudness", "corrections")
+LAYERS = ("analysis", "loudness", "corrections", "waveform")
 
 # Plugin settings (kept in the ``plugins.remote.`` namespace of the core settings).
 SYNCED_KEYS_SETTING = "synced_keys"
@@ -363,6 +372,9 @@ def _layer_values(context: PluginContext, track_id: str) -> dict[str, Any]:
             {"credit_text": correction.credit_text, "mode": correction.mode}
             for correction in data.corrections
         ]
+    waveform = context.waveforms.read(track_id)
+    if waveform is not None:
+        values["waveform"] = layer_of_waveform(waveform)
     return values
 
 
@@ -400,6 +412,8 @@ def _write_layer(context: PluginContext, track_id: str, layer: str, value: Any) 
             if isinstance(entry, dict)
         ]
         context.track_data.write_corrections(track_id, corrections)
+    elif layer == "waveform":
+        context.waveforms.store(track_id, waveform_of_layer(value))
 
 
 def _analysis_of(value: Any) -> TrackAnalysisData:
@@ -451,7 +465,12 @@ def push_track_data(context: PluginContext, store: RemoteStore, client: RemoteCl
         # is checked, as on a first pass.
         linked_since = None
         changed, following = _changed_tracks(context, None)
-    changed_set = set(changed)
+    # A waveform stored or computed since the last pass (a device that analysed the song, or one
+    # that was computed later) is checked like a changed layer; the digests decide what is sent.
+    waveform_tracks, waveform_next = context.waveforms.changed_since(
+        _cursor(store, WAVEFORM_CURSOR)
+    )
+    changed_set = set(changed) | set(waveform_tracks)
     sent = 0
     links = (
         store.connection()
@@ -466,6 +485,8 @@ def push_track_data(context: PluginContext, store: RemoteStore, client: RemoteCl
     # An empty log gives no cursor: "0" is the start of the log and replaces a stale cursor.
     _set_cursor(store, TRACK_DATA_CURSOR, following or "0")
     _set_cursor(store, TRACK_LINK_CURSOR, started)
+    if waveform_next is not None:
+        _set_cursor(store, WAVEFORM_CURSOR, waveform_next)
     return sent
 
 
@@ -513,19 +534,32 @@ def _push_track(
         for layer, value in values.items()
         if layer not in refused and stored.get(layer) != digest_of(value)
     }
-    if not changed:
-        return 0
-    client.put_track_data(item_id, changed)
-    _store_digests(store, item_id, {layer: digest_of(value) for layer, value in changed.items()})
-    return 1
+    waveform = changed.pop("waveform", None)
+    sent = 0
+    if changed:
+        client.put_track_data(item_id, changed)
+        _store_digests(
+            store, item_id, {layer: digest_of(value) for layer, value in changed.items()}
+        )
+        sent = 1
+    if waveform is not None:
+        # Sent on its own call: a server that does not take the waveform layer refuses this call
+        # only, and the other layers of the track still go. The digest is kept once it is taken.
+        try:
+            client.put_track_data(item_id, {"waveform": waveform})
+        except ApiError as error:
+            _log(store, f"A waveform was not sent: {error.message}", "warning")
+        else:
+            _store_digests(store, item_id, {"waveform": digest_of(waveform)})
+            sent = 1
+    return sent
 
 
 def pull_track_data(
     context: PluginContext, store: RemoteStore, client: RemoteClient, item_id: str
 ) -> int:
     """Receive the layers of one item for its local track; return how many were written."""
-    track_id = track_of_item(store, item_id)
-    if track_id is None:
+    if track_of_item(store, item_id) is None:
         return 0
     try:
         layers = client.track_data(item_id)
@@ -533,6 +567,16 @@ def pull_track_data(
         if error.status == 404:
             return 0
         raise
+    return apply_track_layers(context, store, item_id, layers)
+
+
+def apply_track_layers(
+    context: PluginContext, store: RemoteStore, item_id: str, layers: Mapping[str, Any]
+) -> int:
+    """Write the layers received for one item to its track; return how many were written."""
+    track_id = track_of_item(store, item_id)
+    if track_id is None:
+        return 0
     stored = _stored_digests(store, item_id)
     written = 0
     for layer in LAYERS:
@@ -545,6 +589,141 @@ def pull_track_data(
             continue
         written += 1
     return written
+
+
+def pull_server_only_track_data(
+    context: PluginContext,
+    store: RemoteStore,
+    client: RemoteClient,
+    item_ids: Iterable[str],
+    check: Callable[[], None] = lambda: None,
+) -> int:
+    """Receive the track data of server songs with no local file, sync on or off; return how many.
+
+    The server analyses the songs no device analysed (plan 144, W2a), and the layers must reach a
+    computer that only lists the song. This is a pull and never a push. A linked item is left to the
+    sync (``pull_records``). ``check`` runs before each item (a job's cancellation).
+    """
+    linked = {
+        str(row["item_id"])
+        for row in store.connection().execute("SELECT item_id FROM remote_links").fetchall()
+    }
+    written = 0
+    for item_id in sorted(set(item_ids)):
+        check()
+        if item_id in linked:
+            continue
+        try:
+            written += pull_track_data(context, store, client, item_id)
+        except (JobCancelledError, NetworkError):
+            raise
+        except Exception as error:
+            _log(
+                store,
+                f"The track data of a server song was not pulled: {_readable(error)}",
+                "warning",
+            )
+    return written
+
+
+BACKFILL_BATCH = 32
+BACKFILL_PARALLEL = 4
+BACKFILL_PAUSE_S = 0.05
+# Set when the first pass over every server song has ended (plan 144, W2a).
+TRACK_DATA_PULLED_SETTING = "track_data_pulled"
+# The last item of the last finished batch of that pass: a cancelled pass resumes after it.
+BACKFILL_CURSOR_SETTING = "track_data_backfill_after"
+
+
+def backfill_track_data(
+    context: PluginContext,
+    store: RemoteStore,
+    client: RemoteClient,
+    job: JobContext,
+    *,
+    item_ids: Iterable[str] | None = None,
+    is_connected: Callable[[], bool] = lambda: True,
+) -> int:
+    """Pull the track data of the server songs with no local file, in the background; return the
+    number of layers written.
+
+    With no ``item_ids``: the first pass over every server-only song, once. The pass is resumable:
+    the cursor is stored after each batch and the flag ``track_data_pulled`` only when the pass has
+    ended. With ``item_ids``: those songs only, with no cursor and no flag. Up to
+    ``BACKFILL_PARALLEL`` requests run at a time; the layers are written on the job's thread. The
+    pass stops at the first batch whose check fails: a job cancellation or a connection that is no
+    longer up (``JobCancelledError``). A linked song is left to the sync. Never a push.
+    """
+    full = item_ids is None
+    if full:
+        if context.settings.get(TRACK_DATA_PULLED_SETTING, "") == "true":
+            return 0
+        after = context.settings.get(BACKFILL_CURSOR_SETTING, "") or ""
+        targets = [
+            str(row["item_id"])
+            for row in store.connection()
+            .execute(
+                "SELECT item_id FROM remote_server_items WHERE item_id > ? AND item_id NOT IN"
+                " (SELECT item_id FROM remote_links) ORDER BY item_id",
+                (after,),
+            )
+            .fetchall()
+        ]
+    else:
+        targets = sorted(set(item_ids or ()))
+    linked = {
+        str(row["item_id"])
+        for row in store.connection().execute("SELECT item_id FROM remote_links").fetchall()
+    }
+    written = 0
+    with ThreadPoolExecutor(max_workers=BACKFILL_PARALLEL) as pool:
+        for start in range(0, len(targets), BACKFILL_BATCH):
+            batch = targets[start : start + BACKFILL_BATCH]
+            job.raise_if_cancelled()
+            if not is_connected():
+                raise JobCancelledError("The connection to MTEE Remote ended.")
+            fetched = list(pool.map(lambda item: _layers_for_backfill(client, item), batch))
+            for item_id, (layers, refusal) in zip(batch, fetched, strict=True):
+                if refusal is not None:
+                    _log(
+                        store,
+                        f"The track data of a server song was not read: {refusal}",
+                        "warning",
+                    )
+                if layers is None or item_id in linked:
+                    continue
+                try:
+                    written += apply_track_layers(context, store, item_id, layers)
+                except (JobCancelledError, NetworkError):
+                    raise
+                except Exception as error:
+                    _log(
+                        store,
+                        f"The track data of a server song was not pulled: {_readable(error)}",
+                        "warning",
+                    )
+            if full:
+                context.settings.set(BACKFILL_CURSOR_SETTING, batch[-1])
+            time.sleep(BACKFILL_PAUSE_S)
+    if full:
+        context.settings.set(TRACK_DATA_PULLED_SETTING, "true")
+        context.settings.delete(BACKFILL_CURSOR_SETTING)
+    return written
+
+
+def _layers_for_backfill(
+    client: RemoteClient, item_id: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The layers of one item and, when the read was refused, the readable reason.
+
+    Runs on a pool thread: it does not touch the store. A 404 is no layers, not a failure.
+    """
+    try:
+        return client.track_data(item_id), None
+    except ApiError as error:
+        if error.status == 404:
+            return None, None
+        return None, _readable(error)
 
 
 # -- synced settings -------------------------------------------------------------------------
@@ -1184,13 +1363,174 @@ def _keep_both(
     )
 
 
+# -- likes ---------------------------------------------------------------------------------------
+# A like is a set of server items. The set this computer last agreed with the server is kept in
+# ``remote_likes_synced``; a like added or removed since then is sent, and one the server changed
+# is applied here. Both sides merge (``put_likes`` never conflicts), so there is no conflict row.
+def _likes_of(data: Mapping[str, Any]) -> set[str]:
+    """The item identifiers of a ``{revision, likes}`` answer of the server."""
+    entries = data.get("likes") or []
+    return {
+        str(entry["item_id"])
+        for entry in entries
+        if isinstance(entry, dict) and isinstance(entry.get("item_id"), str)
+    }
+
+
+def _synced_likes(store: RemoteStore) -> set[str]:
+    rows = store.connection().execute("SELECT item_id FROM remote_likes_synced").fetchall()
+    return {str(row["item_id"]) for row in rows}
+
+
+def _store_synced_likes(store: RemoteStore, items: set[str]) -> None:
+    with store.transaction() as conn:
+        conn.execute("DELETE FROM remote_likes_synced")
+        conn.executemany(
+            "INSERT INTO remote_likes_synced (item_id) VALUES (?)", [(item,) for item in items]
+        )
+
+
+def _local_like_items(context: PluginContext, store: RemoteStore) -> set[str]:
+    """The items of the liked tracks of this computer; a track without an item is not sent."""
+    items: set[str] = set()
+    for track_id in context.likes.liked_ids():
+        item_id = item_of_track(store, track_id)
+        if item_id is not None:
+            items.add(item_id)
+    return items
+
+
+def _local_state(store: RemoteStore, item: str, liked_here: set[str]) -> bool | None:
+    """Whether this computer holds ``item`` liked; None when it cannot see the item at all.
+
+    A server item with no linked track and no server-only track here (its catalog row was
+    forgotten, or the catalog is not read yet) is not seen: the local side says nothing about it.
+    """
+    if item in liked_here:
+        return True
+    if track_of_item(store, item) is None:
+        return None
+    return False
+
+
+def _send_likes(
+    client: RemoteClient, base: int | None, add: list[str], remove: list[str]
+) -> dict[str, Any] | None:
+    """Send the likes; return the server's answer, or None when nothing was accepted.
+
+    When the server answers 404, one of the added items is unknown to it: the adds then go one
+    by one, so a refused item is left out and the others still go through.
+    """
+    try:
+        return client.put_likes(base, add=add, remove=remove)
+    except ApiError as error:
+        if error.status != 404:
+            raise
+    answer: dict[str, Any] | None = None
+    if remove:
+        answer = client.put_likes(base, remove=remove)
+    for item in add:
+        try:
+            answer = client.put_likes(base, add=[item])
+        except ApiError as refusal:
+            if refusal.status != 404:
+                raise
+    return answer
+
+
+def sync_likes(
+    context: PluginContext, store: RemoteStore, client: RemoteClient, *, send: bool = True
+) -> int:
+    """Bring the likes of both sides together; return how many changed in this pass.
+
+    Three ways, against the items that were agreed at the last sync: an item liked here and not
+    there is sent (``add``); an item that maps to a track here that is not liked is removed on the
+    server when the server still has it; and an item the server changed is applied to the tracks
+    here (a server-only track included). An item this computer cannot see (no track for it) is
+    never removed by this side, and a server like it cannot apply yet stays pending. A track
+    without an item (a local file that is not on the server) is never sent. With ``send`` False
+    (download-only) nothing is sent: a local change stays pending for the next pass that sends.
+    """
+    if not sync_is_set_up(context):
+        return 0
+    synced = _synced_likes(store)
+    liked_here = _local_like_items(context, store)
+    server_data = client.likes()
+    revision = server_data.get("revision")
+    server = _likes_of(server_data)
+    union = liked_here | server | synced
+    state = {item: _local_state(store, item, liked_here) for item in union}
+    changed = 0
+    if send:
+        add = sorted(item for item in liked_here if item not in synced and item not in server)
+        remove = sorted(item for item in synced if state[item] is False and item in server)
+        if add or remove:
+            base = revision if type(revision) is int else None
+            answer = _send_likes(client, base, add, remove)
+            if answer is not None:
+                server = _likes_of(answer)
+            changed += sum(1 for item in add if item in server)
+            changed += sum(1 for item in remove if item not in server)
+    to_like: list[str] = []
+    to_unlike: list[str] = []
+    for item in sorted(union):
+        here = state[item]
+        if here is None:
+            continue  # not seen here: nothing to apply to
+        was_synced = item in synced
+        now_there = item in server
+        # Only the server changed: the change is applied to the track of the item.
+        if here == was_synced and now_there != was_synced:
+            track_id = track_of_item(store, item)
+            if track_id is None:
+                continue
+            (to_like if now_there else to_unlike).append(track_id)
+    if to_like:
+        context.likes.set_liked(to_like, True)
+    if to_unlike:
+        context.likes.set_liked(to_unlike, False)
+    changed += len(to_like) + len(to_unlike)
+    # What both sides hold now is agreed. An item that still differs keeps its last agreed state,
+    # so the difference is sent or applied again on the next pass. An item this side cannot see
+    # keeps its state only while the server still has it.
+    liked_now = _local_like_items(context, store)
+    agreed: set[str] = set()
+    for item in union:
+        here = _local_state(store, item, liked_now)
+        there = item in server
+        if here is None:
+            value = item in synced and there
+        elif here == there:
+            value = here
+        else:
+            value = item in synced
+        if value:
+            agreed.add(item)
+    _store_synced_likes(store, agreed)
+    return changed
+
+
+def watch_likes(context: PluginContext, on_change: Callable[[], None]) -> Callable[[], None] | None:
+    """Call ``on_change`` after any like change, from the interface or a plugin (for a pass).
+
+    Return the function that stops the calls, or None when the core has no likes. The plugin's
+    own changes are announced too: the next pass finds nothing to do for them.
+    """
+    try:
+        return context.likes.subscribe(on_change)
+    except CapabilityUnavailableError:
+        return None
+
+
 # -- one pass ------------------------------------------------------------------------------------
 def push_records(context: PluginContext, store: RemoteStore, client: RemoteClient) -> None:
-    """The records push of a pass: play log, playlists, track data and settings, in turn."""
+    """The records push of a pass: play log, playlists, likes, track data and settings, in turn."""
     with _guarded(store, "The play log"):
         push_play_events(context, store, client)
     with _guarded(store, "The playlists"):
         sync_playlists(context, store, client)
+    with _guarded(store, "The likes"):
+        sync_likes(context, store, client)
     with _guarded(store, "The track data"):
         push_track_data(context, store, client)
     with _guarded(store, "The synced settings"):
@@ -1212,6 +1552,11 @@ def pull_records(
     if "playlist" in kinds:
         with _guarded(store, "The playlists"):
             sync_playlists(context, store, client)
+    if "likes" in kinds:
+        # In download-only mode the likes of this computer are not sent (plan 141).
+        send = sync_direction(context) != DOWNLOAD_ONLY
+        with _guarded(store, "The likes"):
+            sync_likes(context, store, client, send=send)
     for item_id in sorted(items):
         with _guarded(store, "The track data"):
             pull_track_data(context, store, client, item_id)

@@ -7,6 +7,7 @@ two need no server: they fill the plugin's tables by hand (``make_context`` and 
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,9 +15,11 @@ from typing import Any, cast
 
 import mutagen.flac
 import pytest
+from mtee.plugins.remote.cache import open_cache  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.catalog import (  # pyright: ignore[reportMissingImports]
     CatalogReader,
     forget_catalog,
+    hide_uncached,
     read_catalog,
 )
 from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMissingImports]
@@ -279,11 +282,13 @@ def test_the_reader_starts_nothing_while_offline_or_without_a_device(tmp_path: P
     context = dataclasses.replace(make_context(tmp_path, library), jobs=jobs)
     reader = CatalogReader(context, RemoteStore(context), cast(Any, _NoClient()))
 
+    # Offline hides the uncached songs in one hidden job; it never starts the catalog read.
     reader.on_state("offline")
+    assert len(jobs.threads) == 1, "offline submits the hide job only"
     reader.on_state("connected")
     reader.start()
 
-    assert jobs.threads == [], "no read is submitted without a connection"
+    assert len(jobs.threads) == 1, "no read is submitted without a connection"
 
 
 def test_forget_keeps_linked_rows_and_removes_the_others_without_a_server(tmp_path: Path) -> None:
@@ -342,3 +347,100 @@ def test_a_sign_out_during_a_read_forgets_once_the_read_has_ended(tmp_path: Path
 
     assert len(jobs.threads) == 1, "the forget runs once the read has ended"
     assert calls == ["refresh"], "the views are refreshed after the forget, not after the read"
+
+
+def test_a_catalog_read_gives_each_server_song_its_duration_and_size(
+    server_library: Library, sources: dict[str, Path], tmp_path: Path
+) -> None:
+    lib = server_library
+    item = tagged_upload(lib, sources, tmp_path, "Details/detail.flac", "Detail")
+    wait_hashed(lib.client, lib.root_id)
+
+    read_catalog(lib.context, lib.store, lib.client, fake_job())
+
+    entry = next(
+        entry
+        for entry in lib.context.track_sources.list(available_only=True)
+        if entry.source_key == item
+    )
+    row = (
+        lib.store.connection()
+        .execute("SELECT size_bytes FROM remote_server_items WHERE item_id = ?", (item,))
+        .fetchone()
+    )
+    assert row is not None and int(row["size_bytes"]) > 0
+    assert entry.track.size_bytes == int(row["size_bytes"])
+    assert entry.track.duration_us > 0
+    assert entry.track.format == "flac"
+
+
+def _server_song(store: RemoteStore, item_id: str, sha256: str) -> None:
+    with store.transaction() as conn:
+        upsert_server_item(
+            conn,
+            ServerRow(
+                item_id=item_id,
+                root_id="root-1",
+                relative_path=f"House/{item_id}.flac",
+                size_bytes=10,
+                sha256=sha256,
+                audio_hash=None,
+                revision=1,
+                metadata_json=None,
+                updated_at_utc="2026-11-12T10:00:00+00:00",
+            ),
+        )
+
+
+def test_hide_uncached_hides_a_song_without_a_cached_copy_and_keeps_a_cached_one(
+    tmp_path: Path,
+) -> None:
+    library = FakeLibrary([tmp_path / "Music"], [])
+    context = make_context(tmp_path, library)
+    store = RemoteStore(context)
+    content = b"a cached original"
+    digest = hashlib.sha256(content).hexdigest()
+    _server_song(store, "cached-song", digest)
+    _server_song(store, "bare-song", "f" * 64)
+    show_as_server_only(context, store, "cached-song", "House/cached-song.flac", None)
+    show_as_server_only(context, store, "bare-song", "House/bare-song.flac", None)
+    cache = open_cache(context)
+    copy = cache.path_for("cached-song", digest, ".flac")
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_bytes(content)
+    assert _available_keys(context) == ["bare-song", "cached-song"]
+
+    hidden = hide_uncached(context, store)
+
+    assert hidden == 1
+    assert _available_keys(context) == ["cached-song"]
+    # The row and its track id stay: the playlists still refer to the song.
+    assert _row_exists(store, "bare-song")
+
+
+def test_hide_uncached_does_nothing_while_connected(tmp_path: Path) -> None:
+    library = FakeLibrary([tmp_path / "Music"], [])
+    context = make_context(tmp_path, library)
+    store = RemoteStore(context)
+    _server_song(store, "bare-song", "f" * 64)
+    show_as_server_only(context, store, "bare-song", "House/bare-song.flac", None)
+
+    assert hide_uncached(context, store, is_connected=lambda: True) == 0
+    assert _available_keys(context) == ["bare-song"]
+
+
+def test_going_offline_hides_the_uncached_songs_in_a_job(tmp_path: Path) -> None:
+    library = FakeLibrary([tmp_path / "Music"], [])
+    jobs = ThreadJobs()
+    context = dataclasses.replace(
+        make_context(tmp_path, library), jobs=jobs, run_on_gui=lambda call: call()
+    )
+    store = RemoteStore(context)
+    _server_song(store, "bare-song", "f" * 64)
+    show_as_server_only(context, store, "bare-song", "House/bare-song.flac", None)
+    reader = CatalogReader(context, store, cast(Any, _NoClient()))
+
+    reader.on_state("offline")
+    jobs.wait()
+
+    assert _available_keys(context) == []

@@ -34,11 +34,12 @@ from typing import Any
 from mtee.domain.jobs import JobCancelledError
 from mtee.plugins.api import JobContext, LibraryTrack, PluginContext
 
+from .account import pull_avatar
 from .client import ApiError, NetworkError, RemoteClient
 from .first_match import sync_is_set_up
 from .hashing import FileHashes, hash_tracks
 from .push import CONFLICT_OPEN
-from .records import pull_records
+from .records import pull_records, pull_server_only_track_data
 from .sources import (
     hide_server_only,
     refresh_server_only,
@@ -64,7 +65,7 @@ FETCH_PAGE = 500
 JOURNAL_CURSOR = "journal"
 # The journal kinds of the records (plan 126.7): they carry no item of the folders, and are applied
 # once, after the pages, by ``records.pull_records``.
-RECORD_KINDS = frozenset({"play_events", "playlist", "track_data", "settings"})
+RECORD_KINDS = frozenset({"play_events", "playlist", "likes", "track_data", "settings", "avatar"})
 DOWNLOAD_NEW_KEY = "download_new"
 # One fetch at a time: the automatic pull and a press of Fetch never apply the same page twice.
 _FETCH_LOCK = threading.Lock()
@@ -123,6 +124,7 @@ class _Pass:
     by_path: dict[str, LibraryTrack] | None = None
     record_kinds: set[str] = field(default_factory=set)
     record_items: set[str] = field(default_factory=set)
+    arrived: set[str] = field(default_factory=set)
 
 
 def fetch_once(
@@ -169,6 +171,16 @@ def fetch_once(
                 kinds=state.record_kinds,
                 items=state.record_items,
             )
+        elif state.record_items:
+            # Sync off: only the track data of the server songs comes down (never a push).
+            pull_server_only_track_data(
+                context, store, client, state.record_items, job.raise_if_cancelled
+            )
+        if "avatar" in state.record_kinds and sync_is_set_up(context):
+            pull_avatar(context, client)
+    if state.arrived:
+        # The songs this fetch listed as new: their track data, after the lock is released.
+        pull_server_only_track_data(context, store, client, state.arrived, job.raise_if_cancelled)
     return result
 
 
@@ -265,6 +277,8 @@ def _apply(state: _Pass, change: dict[str, Any]) -> None:
         return
     if not isinstance(item_id, str):
         return
+    if kind in ("added", "restored"):
+        state.arrived.add(item_id)
     handler = _HANDLERS.get(kind)
     if handler is None:
         return

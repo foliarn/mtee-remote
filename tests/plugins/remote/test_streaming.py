@@ -23,7 +23,6 @@ from mtee.plugins.remote.fetch import fetch_once  # pyright: ignore[reportMissin
 from mtee.plugins.remote.sources import (  # pyright: ignore[reportMissingImports]
     ServerTrackError,
     ServerTracks,
-    _wait_until_prepared,
     set_stream_level,
 )
 from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
@@ -196,16 +195,25 @@ def test_a_second_open_while_the_copy_is_downloading_starts_no_second_download(
     assert downloads == [item_id]
 
 
-def test_a_lossy_level_is_prepared_then_streamed_as_opus_and_is_not_kept(
-    computer: Computer, sources: dict[str, Path]
+def test_a_lossy_level_is_streamed_at_once_as_opus_with_no_prepare_call(
+    computer: Computer, sources: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, item_id = _server_track(computer, "Stream/lossy.flac", sources["long"])
     sha, ext = item_facts(computer.store, item_id)
     set_stream_level(computer.context, "320")
     tracks = _tracks(computer)
+    paths: list[str] = []
+    real_request = computer.client.request
+
+    def recording(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+        paths.append(path)
+        return real_request(method, path, *args, **kwargs)
+
+    monkeypatch.setattr(computer.client, "request", recording)
 
     played = tracks.open(item_id)
 
+    assert not any("/prepare" in path for path in paths), "open must not wait for a prepare"
     assert played.path is None
     assert played.url == (
         f"{computer.client.base_url}/api/v1/items/{item_id}/stream?level=320&codecs=flac,opus"
@@ -218,18 +226,6 @@ def test_a_lossy_level_is_prepared_then_streamed_as_opus_and_is_not_kept(
     assert http_get(played.url)[0] == 401
     # A transcode is not a copy of the original: nothing is kept on this computer for it.
     assert open_cache(computer.context).lookup(item_id, sha, ext) is None
-
-
-def test_the_preparation_gives_up_after_the_limit_with_a_readable_error(
-    computer: Computer, sources: dict[str, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _, item_id = _server_track(computer, "Stream/slow.flac", sources["short"])
-    client = computer.client
-    monkeypatch.setattr(sources_module, "PREPARE_TIMEOUT_S", 0.3)
-    monkeypatch.setattr(client, "prepare_stream", lambda *args, **kwargs: False)
-
-    with pytest.raises(ServerTrackError, match="still preparing"):
-        _wait_until_prepared(client, item_id, "320")
 
 
 def test_a_server_only_track_gets_the_loudness_measured_by_mtee(

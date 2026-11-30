@@ -33,8 +33,14 @@ SETTING_KEYS = ("server_url", "username", "device_id", "device_name")
 SIGNED_OUT_NOTICE = "This computer was signed out of the server."
 BUSY_NOTICE = "Wait for the current operation to finish, then try again."
 ALREADY_NOTICE = "This computer is already connected. Disconnect first."
-OFFLINE_TOOLTIP = "The server cannot be reached. MTEE tries again by itself."
+OFFLINE_TEXT = "Offline"
 NOT_CONNECTED = "Not connected."
+
+
+def conflicts_text(count: int) -> str:
+    """The short words for the conflicts that wait: the window's foot and the status item."""
+    return f"{count} conflict{'' if count == 1 else 's'}"
+
 
 T = TypeVar("T")
 
@@ -337,6 +343,8 @@ class ConnectionManager(QObject):
             self._forget_session()
             self._set_state("disconnected", NOT_CONNECTED)
             self._notify(SIGNED_OUT_NOTICE)
+            # The catalog of this computer is forgotten, as at a Disconnect.
+            self.signedOut.emit()
         elif check.kind == "none":
             self._forget_session()
             self._set_state("disconnected", NOT_CONNECTED)
@@ -448,12 +456,8 @@ class ConnectionManager(QObject):
         waiting = self._open_conflicts()
         if waiting:
             # Conflicts wait for the person: they take the status text, whatever the link state.
-            status.update(
-                f"{waiting} conflict{'' if waiting == 1 else 's'}",
-                "warning",
-                tooltip="Open the Remote activity to resolve them.",
-                icon="alert",
-            )
+            text = conflicts_text(waiting)
+            status.update(text, "warning", tooltip=text, icon="alert")
             return
         if self._state == "connected":
             status.update(
@@ -463,7 +467,7 @@ class ConnectionManager(QObject):
                 icon="cloud",
             )
         elif self._state == "offline":
-            status.update("Offline", "warning", tooltip=OFFLINE_TOOLTIP, icon="cloud-off")
+            status.update(OFFLINE_TEXT, "warning", tooltip=OFFLINE_TEXT, icon="cloud-off")
         elif self._state == "connecting":
             status.update("Connecting…", "neutral", tooltip=self._state_text, icon="cloud")
         else:

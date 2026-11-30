@@ -11,36 +11,41 @@ server once and kept under ``<data-dir>/covers``.
 from __future__ import annotations
 
 import json
-import os
+import re
 import sqlite3
 import threading
 import time
 from collections.abc import Mapping
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, TypeGuard
+from urllib.parse import quote
 
 from mtee.plugins.api import JobContext, PlayableSource, PluginContext, SourceTrack
 
 from .cache import StreamCache, ext_of, open_cache
 from .client import ApiError, DownloadError, NetworkError, RemoteClient
 from .connection import ConnectionManager
+from .covers import COVER_SIZE, CoverStore
 from .store import RemoteStore, ServerRow, upsert_server_item
 from .tasks import submit
+from .waveforms import fetch_waveform
 
-COVER_DIR = "covers"
 STREAM_LEVEL_SETTING = "stream_level"
 STREAM_LEVELS = ("original", "lossless", "320", "128")
 # The codecs a desktop accepts from the server: FLAC as stored, Opus for the lossy levels.
 PLAY_CODECS = ("flac", "opus")
-PREPARE_TIMEOUT_S = 60.0
 # How long ``open`` downloads an original itself before it streams it instead (see _fetch_quickly).
 HEAD_START_S = 1.5
-HEAD_START_CHUNK = 256 * 1024
+# How long ``open_seekable`` waits for a transcode still being written, and how often it asks.
+PREPARE_WAIT_S = 30.0
 PREPARE_POLL_S = 0.5
+PREPARING_TEXT = "MTEE Remote is still preparing this track."
+HEAD_START_CHUNK = 256 * 1024
 _MAX_TEXT = 2000
 OFFLINE_TEXT = "Not available offline."
 _UNKNOWN = "MTEE Remote does not know this track any more. Fetch to refresh the list of tracks."
-_NOT_READY = "MTEE Remote is still preparing this track. Try again in a moment."
+_UNREACHABLE = "MTEE Remote could not be reached; nothing was changed on the server."
 
 
 class ServerTrackError(Exception):
@@ -50,10 +55,17 @@ class ServerTrackError(Exception):
 
 
 def server_row(item: Mapping[str, Any]) -> ServerRow:
-    """The row that keeps a server item (as ``GET /api/v1/items/{id}`` or a list returns it)."""
+    """The row that keeps a server item (as ``GET /api/v1/items/{id}`` or a list returns it).
+
+    The server puts the duration of the item at its top level (``duration_us``); it is merged into
+    the stored metadata as ``technical.duration_us``, so every later read of the row has it. The
+    times of the item (``mtime_utc``, ``created_utc``) are merged under ``server`` the same way.
+    """
     sha256 = item.get("sha256")
     audio_hash = item.get("audio_hash")
-    metadata = item.get("metadata")
+    metadata = _with_server_times(
+        _with_duration(item.get("metadata"), item.get("duration_us")), item
+    )
     updated = item.get("updated_at_utc")
     return ServerRow(
         item_id=str(item["item_id"]),
@@ -70,6 +82,41 @@ def server_row(item: Mapping[str, Any]) -> ServerRow:
     )
 
 
+def _with_duration(metadata: Any, duration_us: Any) -> Any:
+    """The metadata with the item's top-level duration as ``technical.duration_us`` (it wins).
+
+    A metadata that is not an object, or a duration that is not a positive count, is left as is.
+    """
+    if not isinstance(metadata, Mapping) or not _is_count(duration_us) or duration_us <= 0:
+        return metadata
+    merged = dict(metadata)
+    technical = merged.get("technical")
+    merged["technical"] = {
+        **(technical if isinstance(technical, Mapping) else {}),
+        "duration_us": duration_us,
+    }
+    return merged
+
+
+def _with_server_times(metadata: Any, item: Mapping[str, Any]) -> Any:
+    """The metadata with the item's times on the server, under ``server``.
+
+    ``mtime_utc`` is the modification time of the file and ``created_utc`` when the server first
+    saw it. The row has no column for them, so they are kept in the metadata. A metadata that is
+    not an object is left as it is.
+    """
+    times = {
+        name: value
+        for name in ("created_utc", "mtime_utc")
+        if isinstance(value := item.get(name), str) and value.strip()
+    }
+    if not times or (metadata is not None and not isinstance(metadata, Mapping)):
+        return metadata
+    merged = dict(metadata) if isinstance(metadata, Mapping) else {}
+    merged["server"] = times
+    return merged
+
+
 def remember_item(store: RemoteStore, item: Mapping[str, Any]) -> None:
     """Store the server view of an item (its row), in one transaction."""
     with store.transaction() as conn:
@@ -77,21 +124,35 @@ def remember_item(store: RemoteStore, item: Mapping[str, Any]) -> None:
 
 
 def source_track_of(
-    item_id: str, relative_path: str, metadata: Mapping[str, Any] | None
+    item_id: str,
+    relative_path: str,
+    metadata: Mapping[str, Any] | None,
+    *,
+    size_bytes: int | None = None,
 ) -> SourceTrack:
     """The display record of a server item: its title, artists, album and so on from its tags.
 
     The server stores the tags of the file as a snapshot (``metadata``): lists of text per field and
-    the technical values. A missing field falls back to the file name, or to nothing.
+    the technical values (``technical``: duration, codec, bitrate in bits per second, sample rate,
+    bit depth, and channels when it has them). The duration of the item's top level is merged into
+    ``technical`` by ``server_row``. ``format`` is the file extension; ``size_bytes`` is the size of
+    the item on the server. The file name and the folder come from ``relative_path``; the times
+    come from ``server`` (see ``server_row``). A missing field falls back to the file name, or to
+    nothing.
     """
     meta: Mapping[str, Any] = metadata if isinstance(metadata, Mapping) else {}
-    technical = meta.get("technical")
-    duration_us = technical.get("duration_us") if isinstance(technical, Mapping) else None
+    raw_technical = meta.get("technical")
+    technical: Mapping[str, Any] = raw_technical if isinstance(raw_technical, Mapping) else {}
+    raw_server = meta.get("server")
+    server: Mapping[str, Any] = raw_server if isinstance(raw_server, Mapping) else {}
+    path = PurePosixPath(relative_path)
+    duration_us = technical.get("duration_us")
     year_text = _first(meta.get("date"))
     number_text = _first(meta.get("track_number"))
+    bitrate_bps = _count(technical.get("bitrate"))
     return SourceTrack(
         source_key=item_id,
-        title=_clip(_first(meta.get("title")) or PurePosixPath(relative_path).stem),
+        title=_clip(_first(meta.get("title")) or path.stem),
         artists=_strings(meta.get("artist")),
         album=_clip(_first(meta.get("album"))),
         album_artist=_clip(_first(meta.get("album_artist"))),
@@ -99,6 +160,21 @@ def source_track_of(
         duration_us=duration_us if _is_count(duration_us) else 0,
         genre=_strings(meta.get("genre")),
         year=int(year_text[:4]) if year_text[:4].isdigit() else None,
+        format=path.suffix.lstrip(".").lower(),
+        codec=_clip(_first(technical.get("codec"))),
+        bitrate_kbps=bitrate_bps // 1000 or None,
+        sample_rate_hz=_count(technical.get("sample_rate")) or None,
+        bit_depth=_count(technical.get("bits_per_sample")) or None,
+        channels=_count(technical.get("channels")) or None,
+        size_bytes=size_bytes if _is_count(size_bytes) and size_bytes > 0 else None,
+        bpm=_clip(_first(meta.get("bpm"))),
+        key=_clip(_first(meta.get("key"))),
+        comment=_clip(" / ".join(_strings(meta.get("comment")))),
+        isrc=_isrc_of(meta.get("isrc")),
+        file_name=_clip(path.name),
+        folder=_clip("" if path.parent == PurePosixPath(".") else path.parent.as_posix()),
+        created_utc=_instant_of(server.get("created_utc")),
+        modified_utc=_instant_of(server.get("mtime_utc")),
     )
 
 
@@ -108,10 +184,23 @@ def show_as_server_only(
     item_id: str,
     relative_path: str,
     metadata_json: str | None,
+    *,
+    size_bytes: int | None = None,
 ) -> str:
-    """Store the server-only track of an item (or refresh it); return its ``track_id``."""
+    """Store the server-only track of an item (or refresh it); return its ``track_id``.
+
+    ``size_bytes`` defaults to the size the item row keeps.
+    """
     metadata = _metadata_of(metadata_json)
-    keys = context.track_sources.upsert([source_track_of(item_id, relative_path, metadata)])
+    if size_bytes is None:
+        row = (
+            store.connection()
+            .execute("SELECT size_bytes FROM remote_server_items WHERE item_id = ?", (item_id,))
+            .fetchone()
+        )
+        size_bytes = int(row["size_bytes"]) if row is not None else None
+    track = source_track_of(item_id, relative_path, metadata, size_bytes=size_bytes)
+    keys = context.track_sources.upsert([track])
     track_id = keys[item_id]
     with store.transaction() as conn:
         conn.execute(
@@ -169,14 +258,17 @@ def refresh_server_only(context: PluginContext, store: RemoteStore) -> int:
     for row in stale:
         unlink_server_only(context, store, str(row["item_id"]))
     pending = conn.execute(
-        f"SELECT item_id, relative_path, metadata_json FROM remote_server_items"
+        f"SELECT item_id, relative_path, size_bytes, metadata_json FROM remote_server_items"
         f" WHERE source_track_id IS NULL AND item_id NOT IN ({linked})"
     ).fetchall()
     if not pending:
         return 0
     tracks = [
         source_track_of(
-            str(row["item_id"]), str(row["relative_path"]), _metadata_of(row["metadata_json"])
+            str(row["item_id"]),
+            str(row["relative_path"]),
+            _metadata_of(row["metadata_json"]),
+            size_bytes=int(row["size_bytes"]),
         )
         for row in pending
     ]
@@ -192,7 +284,8 @@ def refresh_server_only(context: PluginContext, store: RemoteStore) -> int:
 
 def server_item_row(conn: sqlite3.Connection, item_id: str) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT item_id, root_id, relative_path, sha256, size_bytes, revision, metadata_json"
+        "SELECT item_id, root_id, relative_path, sha256, size_bytes, revision, metadata_json,"
+        " source_track_id"
         " FROM remote_server_items WHERE item_id = ?",
         (item_id,),
     ).fetchone()
@@ -221,20 +314,26 @@ class ServerTracks:
     - otherwise, with no connection, the track is *not available offline*;
     - at the *Original* level the server's stream is played, and a background job keeps a verified
       copy in the cache, so the next play is local;
-    - at the other levels the server prepares the transcode (polled, at most 60 seconds) and its
-      stream at that level is played. Transcodes are not kept on this computer.
+    - at the other levels the stream URL is returned at once: the server streams the transcode as
+      it makes it. Transcodes are not kept on this computer.
 
     The device token goes only in the ``Authorization`` header of the player's request: never in a
     URL, a log line or a message.
     """
 
     def __init__(
-        self, context: PluginContext, store: RemoteStore, connection: ConnectionManager
+        self,
+        context: PluginContext,
+        store: RemoteStore,
+        connection: ConnectionManager,
+        covers: CoverStore | None = None,
     ) -> None:
         self._context = context
         self._store = store
         self._connection = connection
+        self._covers = covers or CoverStore(context.data_dir)
         self._keeping: set[tuple[str, str]] = set()
+        self._waving: set[str] = set()
         self._guard = threading.Lock()
 
     def open(self, source_key: str) -> PlayableSource:
@@ -251,6 +350,7 @@ class ServerTracks:
         client = self._connection.client()
         if client is None or self._connection.state == "offline":
             raise ServerTrackError(OFFLINE_TEXT)
+        self._fetch_waveform_later(client, row["source_track_id"])
         level = stream_level(self._context)
         headers = client.authorization_headers()
         if level == "original":
@@ -261,31 +361,166 @@ class ServerTracks:
             # Slower: the stream plays now, and the copy goes on from the bytes it already has.
             self._keep_copy(client, cache, item_id, sha256, ext)
             return PlayableSource(url=client.stream_url(item_id, level), headers=headers)
-        _wait_until_prepared(client, item_id, level)
+        # No prepare step: the server streams a lossy or lossless transcode while it is made.
         return PlayableSource(url=client.stream_url(item_id, level, PLAY_CODECS), headers=headers)
 
+    def open_seekable(self, source_key: str) -> PlayableSource:
+        """A source the player can seek in, for a seek while the stream is still being written.
+
+        At Original the server answers Range, so the stream URL (or the cached copy) is seekable.
+        At another level the transcode is complete once the server reports it ready (a prepare
+        call, polled up to ``PREPARE_WAIT_S``); then the same URL is served as a whole file with
+        Range. The device token goes only in the request headers, as in ``open``.
+        """
+        row = server_item_row(self._store.connection(), source_key)
+        if row is None or row["sha256"] is None:
+            raise ServerTrackError(_UNKNOWN)
+        item_id = str(row["item_id"])
+        sha256 = str(row["sha256"])
+        ext = ext_of(str(row["relative_path"]))
+        cached = open_cache(self._context).lookup(item_id, sha256, ext)
+        if cached is not None:
+            return PlayableSource(path=cached)
+        client = self._connection.client()
+        if client is None or self._connection.state == "offline":
+            raise ServerTrackError(OFFLINE_TEXT)
+        level = stream_level(self._context)
+        headers = client.authorization_headers()
+        if level == "original":
+            return PlayableSource(url=client.stream_url(item_id, level), headers=headers)
+        self._wait_prepared(client, item_id, level)
+        return PlayableSource(url=client.stream_url(item_id, level, PLAY_CODECS), headers=headers)
+
+    def _wait_prepared(self, client: RemoteClient, item_id: str, level: str) -> None:
+        """Poll the server's prepare call until the transcode is complete; else raise.
+
+        The same level and codecs as ``open`` are asked for, so the transcode is the one that the
+        stream URL serves. 202 means it is still being made; 429 (too many prepares) is retried.
+        """
+        query = f"level={level}&codecs={','.join(PLAY_CODECS)}"
+        path = f"/api/v1/items/{quote(item_id, safe='')}/prepare?{query}"
+        deadline = time.monotonic() + PREPARE_WAIT_S
+        while True:
+            try:
+                status, _, data = client.request("POST", path)
+            except ApiError as error:
+                if error.status != 429:
+                    raise ServerTrackError(error.message) from error
+            except NetworkError as error:
+                raise ServerTrackError(str(error)) from error
+            else:
+                if status == 200 and _is_ready(data):
+                    return
+            if time.monotonic() >= deadline:
+                raise ServerTrackError(PREPARING_TEXT)
+            time.sleep(PREPARE_POLL_S)
+
+    def _fetch_waveform_later(self, client: RemoteClient, track_id: object) -> None:
+        """Ask the server for the waveform of a track that starts playing, in a hidden job.
+
+        The fullscreen view shows it once it is stored (plan 143). A track that has one is left
+        alone by ``fetch_waveform``; one request per track runs at a time.
+        """
+        if not isinstance(track_id, str) or not track_id:
+            return
+        with self._guard:
+            if track_id in self._waving:
+                return
+            self._waving.add(track_id)
+
+        def fetch(job: JobContext) -> None:
+            del job
+            try:
+                fetch_waveform(self._context, self._store, client, track_id)
+            finally:
+                with self._guard:
+                    self._waving.discard(track_id)
+
+        try:
+            submit(
+                self._context, "Reading a waveform from MTEE Remote", fetch, _nothing, visible=False
+            )
+        except BaseException:
+            with self._guard:
+                self._waving.discard(track_id)
+            raise
+
     def cover(self, source_key: str) -> bytes | None:
-        """The medium cover of the item, kept under ``covers``; None when it has none."""
+        """The medium cover of the item, kept under ``covers``; None when it has none.
+
+        A download in progress for the same item (a row, or the prefetch) is shared (``covers``).
+        """
         row = server_item_row(self._store.connection(), source_key)
         if row is None:
             return None
         item_id = str(row["item_id"])
-        path = self._cover_path(item_id, int(row["revision"]))
-        if path.is_file():
-            return path.read_bytes()
         client = self._connection.client()
-        if client is None or self._connection.state == "offline":
-            return None
+
+        def fetch() -> bytes | None:
+            if client is None or self._connection.state == "offline":
+                return None
+            return client.cover(item_id, COVER_SIZE)
+
         try:
-            data = client.cover(item_id, "m")
+            return self._covers.read(item_id, int(row["revision"]), fetch)
         except NetworkError:
             return None
-        if data is None:
-            return None
-        part = path.with_name(path.name + ".part")
-        part.write_bytes(data)
-        os.replace(part, path)
-        return data
+
+    def write_tags(self, source_key: str, changes: Mapping[str, Any]) -> None:
+        """Write ``changes`` into the tags of the item's file on the server (job thread).
+
+        The server writes a new revision; the item and its server-only track are stored again, so
+        the lists show the new tags. A refusal (a stale revision, a format the server cannot write)
+        and an unreachable server raise ``ServerTrackError`` with a readable message, and nothing
+        changes.
+        """
+        row = server_item_row(self._store.connection(), source_key)
+        if row is None:
+            raise ServerTrackError(_UNKNOWN)
+        client = self._connection.client()
+        if client is None or self._connection.state == "offline":
+            raise ServerTrackError(OFFLINE_TEXT)
+        try:
+            item = client.put_tags(str(row["item_id"]), int(row["revision"]), changes)
+        except ApiError as error:
+            raise ServerTrackError(error.message) from None
+        except NetworkError:
+            raise ServerTrackError(_UNREACHABLE) from None
+        self._refresh_item(item)
+
+    def rename(self, source_key: str, new_name: str) -> None:
+        """Rename the item's file on the server, in its folder, keeping its extension (job thread).
+
+        ``new_name`` is the name without the extension; a name with a folder separator is refused.
+        """
+        row = server_item_row(self._store.connection(), source_key)
+        if row is None:
+            raise ServerTrackError(_UNKNOWN)
+        client = self._connection.client()
+        if client is None or self._connection.state == "offline":
+            raise ServerTrackError(OFFLINE_TEXT)
+        name = new_name.strip()
+        if not name or "/" in name or "\\" in name:
+            raise ServerTrackError("A new name must be a file name, without a folder.")
+        current = PurePosixPath(str(row["relative_path"]))
+        target = f"{name}{current.suffix}"
+        folder = current.parent
+        new_path = target if folder == PurePosixPath(".") else f"{folder.as_posix()}/{target}"
+        try:
+            item = client.move_item(str(row["item_id"]), new_path)
+        except ApiError as error:
+            raise ServerTrackError(error.message) from None
+        except NetworkError:
+            raise ServerTrackError(_UNREACHABLE) from None
+        self._refresh_item(item)
+
+    def _refresh_item(self, item: Mapping[str, Any]) -> None:
+        """Store the server's view of an item and its server-only track again (lists update)."""
+        remember_item(self._store, item)
+        row = server_row(item)
+        show_as_server_only(
+            self._context, self._store, row.item_id, row.relative_path, row.metadata_json
+        )
 
     def _fetch_quickly(
         self, client: RemoteClient, cache: StreamCache, item_id: str, sha256: str, ext: str
@@ -356,20 +591,6 @@ class ServerTracks:
                 self._keeping.discard(key)
             raise
 
-    def _cover_path(self, item_id: str, revision: int) -> Path:
-        folder = self._context.data_dir / COVER_DIR
-        folder.mkdir(parents=True, exist_ok=True)
-        return folder / f"{item_id}-{revision}.jpg"
-
-
-def _wait_until_prepared(client: RemoteClient, item_id: str, level: str) -> None:
-    """Ask the server to prepare the transcode, and poll until it is ready (60 seconds at most)."""
-    deadline = time.monotonic() + PREPARE_TIMEOUT_S
-    while not client.prepare_stream(item_id, level, PLAY_CODECS):
-        if time.monotonic() >= deadline:
-            raise ServerTrackError(_NOT_READY)
-        time.sleep(PREPARE_POLL_S)
-
 
 class _TooSlowError(Exception):
     """The quick copy of ``_fetch_quickly`` ran out of time."""
@@ -387,6 +608,15 @@ class _Deadline:
 
     def report_progress(self, progress: float) -> None:
         del progress
+
+
+def _is_ready(data: bytes) -> bool:
+    """Whether a prepare answer says the transcode is complete (``"ready": true``)."""
+    try:
+        body = json.loads(data)
+    except ValueError:
+        return False
+    return isinstance(body, dict) and body.get("ready") is True
 
 
 def _nothing(result: object, error: BaseException | None) -> None:
@@ -425,6 +655,29 @@ def _strings(value: Any) -> tuple[str, ...]:
 
 def _clip(text: str) -> str:
     return text[:_MAX_TEXT]
+
+
+_ISRC = re.compile(r"[A-Z]{2}[A-Z0-9]{3}[0-9]{7}")
+
+
+def _isrc_of(value: Any) -> str:
+    """The ISRC as the core stores it (12 characters, no hyphens), or an empty text."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().upper().replace("-", "").replace(" ", "")
+    return text if _ISRC.fullmatch(text) else ""
+
+
+def _instant_of(value: Any) -> str:
+    """The text when it is an ISO 8601 date and time, else an empty text."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    text = value.strip()
+    try:
+        datetime.fromisoformat(text)
+    except ValueError:
+        return ""
+    return _clip(text)
 
 
 def _count(value: Any) -> int:

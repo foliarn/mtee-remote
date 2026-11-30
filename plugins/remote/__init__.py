@@ -1,12 +1,12 @@
 """The remote plugin: the connection to MTEE Remote (plans 126.1 to 126.4).
 
-The factory builds the connection, its plugin page with four tabs, its status item and the
-first-match dialog, and checks a saved connection in a job. The first match runs on demand from the
-Sync tab, never on connect; the server's songs are listed from the connection. Once sync is set up,
-the push runs from the computer to the server, and the fetch (on Fetch, or the Auto pull loop)
-brings the changes of the other devices in. Server-only tracks are track sources, played streamed
-or from the cache. The delete choices and the track menu actions (Free up space, Download) are in
-``offload`` (plan 126.5).
+The factory builds the connection, its plugin page with four tabs, the Sync page, the Remote
+window and the first-match dialog, and checks a saved connection in a job. The first match runs
+on demand from the Sync page, never on connect; the server's songs are listed from the connection.
+Once sync is set up, the push runs from the computer to the server, and the fetch (on Sync, or
+the Auto pull loop) brings the changes of the other devices in. Server-only tracks are track
+sources, played streamed or from the cache. The delete choices and the track menu actions (Free up
+space, Make available offline) are in ``offload`` (plans 126.5 and 141).
 Nothing else runs until the plugin is switched on and MTEE restarts.
 """
 
@@ -25,33 +25,41 @@ from mtee.plugins.api import (
     PluginService,
     SettingsPage,
     StartupTask,
-    StatusItem,
     TabKind,
     TrackAvailability,
     TrackSource,
     WaitingItems,
 )
 
-from .activity import RemoteActivity
+from .account import AvatarSync, watch_profile
+from .activity import SYNC_PAGE_KIND, RemoteActivity
 from .availability import AvailabilityAnswers, availability_column, availability_status
 from .catalog import CatalogReader
 from .conflicts import LIST_TAB_KIND, TAB_KIND, ConflictFeature
 from .connection import ConnectionManager
+from .covers import CoverStore
 from .engine import SyncEngine
 from .explorer import ServerFolders
 from .first_match import DIALOG_ID, FirstMatchController
 from .offload import OffloadService
+from .records import watch_likes
 from .sources import ServerTracks
 from .store import RemoteStore
 from .ui.conflict_backend import ConflictBackend
 from .ui.conflict_list_backend import ConflictListBackend
 from .ui.first_match_backend import FirstMatchBackend
+from .ui.offline_folder_backend import OFFLINE_DIALOG_ID
 from .ui.settings_backend import SettingsBackend
+from .ui.sync_page_backend import SyncPageBackend
+from .ui.sync_setup_backend import SETUP_DIALOG_ID, SyncSetupBackend
 
 HERE = Path(__file__).parent
 DIALOG_QML = HERE / "ui" / "first_match.qml"
 CONFLICT_QML = HERE / "ui" / "conflict.qml"
 CONFLICT_LIST_QML = HERE / "ui" / "conflict_list.qml"
+SETUP_QML = HERE / "ui" / "sync_setup.qml"
+OFFLINE_QML = HERE / "ui" / "offline_folder.qml"
+SYNC_PAGE_QML = HERE / "ui" / "sync_page.qml"
 
 
 class RemoteService:
@@ -69,14 +77,19 @@ class RemoteService:
         self._first_backend = FirstMatchBackend()
         self._first_match = FirstMatchController(context, self._connection, self._first_backend)
         self._engine = SyncEngine(context, self._connection)
-        self._backend = SettingsBackend(context, self._connection, self._first_match, self._engine)
+        self._backend = SettingsBackend(context, self._connection, self._engine)
+        self._setup_backend = SyncSetupBackend(
+            context, self._connection, self._first_match, self._engine
+        )
         self._connection.stateChanged.connect(self._engine.on_state)
         store = RemoteStore(context)
+        # The covers on disk and their downloads in progress, shared by the rows and the prefetch.
+        covers = CoverStore(context.data_dir)
         # The server's catalog (plan 140): read at each connection, forgotten at a sign-out.
-        self._catalog = CatalogReader(context, store, self._connection)
+        self._catalog = CatalogReader(context, store, self._connection, covers)
         self._connection.stateChanged.connect(self._catalog.on_state)
         self._connection.signedOut.connect(self._catalog.forget)
-        self._server_tracks = ServerTracks(context, store, self._connection)
+        self._server_tracks = ServerTracks(context, store, self._connection, covers)
         offload = OffloadService(context, store, self._connection)
         # The conflicts (plan 126.6): the bell group, their tab, and the status item's count.
         self._conflicts = ConflictFeature(
@@ -89,19 +102,38 @@ class RemoteService:
         self._connection.set_open_conflicts(self._conflicts.open_count)
         # The global choice of the first-match summary settles the same-audio pairs (plan 129.3).
         self._first_match.set_settle(self._conflicts.settle)
-        # Once sync is set up, the Remote window, the Explorer and the settings read again.
+        # Once sync is set up, the Remote window and the settings read again.
         self._first_match.set_on_set_up(self._engine.changed.emit)
+        # The Remote window's foot shows "First sync" while the match runs (plan 141, S3).
+        self._first_match.set_on_running_changed(lambda: self._activity.refresh())
         # A setting that travels, changed by the person or another plugin, is sent on the next pass.
         self._unsubscribe_settings = _watch_synced_settings(context, self._engine)
+        # Liked tracks sync like playlists: a like change asks for a pass (plan 143, likes).
+        self._unsubscribe_likes = watch_likes(context, self._engine.request_pass)
+        # The avatar travels (plan 143 G): checked after each pass, and a change of the profile asks
+        # for a pass. The fetch checks the server's avatar (see fetch.py).
+        self._avatar = AvatarSync(context, self._connection)
+        self._engine.changed.connect(self._avatar.request)
+        self._unsubscribe_profile = watch_profile(context, self._engine.request_pass)
         self._conflict_backend = ConflictBackend(self._conflicts)
         self._conflict_list_backend = ConflictListBackend(context, self._conflicts)
         self._engine.changed.connect(self._conflicts.refresh)
-        # The Remote activity and Explorer > Server (plan 126.9): read again after each pass, fetch
+        # The Remote window and its folder tree (plan 143): read again after each pass, fetch
         # and resolution. A conflict change is read on the next turn, once the conflicts have rows.
         self._activity = RemoteActivity(
-            context, store, self._engine, self._conflicts, self._connection
+            context,
+            store,
+            self._engine,
+            self._conflicts,
+            self._connection,
+            first_match=self._first_match,
         )
         self._folders = ServerFolders(context, store)
+        # The Sync page (plan 143, E2b): its status, folders, changes and conflicts, read from the
+        # activity's models and the engine. Created after the activity: it follows the same signals.
+        self._sync_page = SyncPageBackend(
+            context, self._connection, self._engine, self._activity, self._conflicts
+        )
         self._engine.changed.connect(self._activity.refresh)
         self._engine.changed.connect(self._folders.refresh)
         self._catalog.add_listener(self._folders.refresh)
@@ -124,14 +156,21 @@ class RemoteService:
             SettingsPage(
                 "backups", "Backups", HERE / "ui" / "settings_backups.qml", backend=self._backend
             ),
-            StatusItem("connection", "cloud-off", on_click=self._open_first_conflict),
             PluginDialog(DIALOG_ID, DIALOG_QML, backend=self._first_backend, width=640),
+            PluginDialog(SETUP_DIALOG_ID, SETUP_QML, backend=self._setup_backend, width=640),
+            PluginDialog(OFFLINE_DIALOG_ID, OFFLINE_QML, backend=offload.offline, width=480),
             LibraryScanned(self._on_library_scanned),
             # The housekeeping of the tables at start; the engine repeats it once a day.
             StartupTask(
                 "maintenance", lambda _job: context.run_on_gui(self._engine.maintain_if_due)
             ),
-            TrackSource(open=self._server_tracks.open, cover=self._server_tracks.cover),
+            TrackSource(
+                open=self._server_tracks.open,
+                cover=self._server_tracks.cover,
+                open_seekable=self._server_tracks.open_seekable,
+                write_tags=self._server_tracks.write_tags,
+                rename=self._server_tracks.rename,
+            ),
             TrackAvailability(status=availability_status(context, store, self._answers)),
             availability_column(context, store, self._answers),
             offload.delete_choices(),
@@ -158,6 +197,13 @@ class RemoteService:
                 backend=self._conflict_list_backend,
                 icon="alert",
             ),
+            TabKind(
+                SYNC_PAGE_KIND,
+                title_fn=lambda _ref: "Sync",
+                content=SYNC_PAGE_QML,
+                backend=self._sync_page,
+                icon="repeat",
+            ),
             *self._activity.contributions(),
             *self._folders.contributions(),
         ]
@@ -170,18 +216,17 @@ class RemoteService:
         self._engine.on_library_scanned(root)
         self._conflicts.refresh()
 
-    def _open_first_conflict(self) -> None:
-        """The status item's click: the tab of the first open conflict, when there is one."""
-        rows = self._conflicts.model.rows()
-        if rows:
-            self._context.open_tab(TAB_KIND, str(rows[0]["id"]))
-
     def contributions(self) -> list[Contribution]:
         return list(self._contributions)
 
     def unload(self) -> None:
         if self._unsubscribe_settings is not None:
             self._unsubscribe_settings()
+        if self._unsubscribe_likes is not None:
+            self._unsubscribe_likes()
+        if self._unsubscribe_profile is not None:
+            self._unsubscribe_profile()
+        self._avatar.shutdown()
         self._engine.shutdown()
         self._first_match.shutdown()
         self._catalog.shutdown()

@@ -13,6 +13,12 @@ from typing import Any
 
 import pytest
 from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
+    BOTH,
+    DOWNLOAD_ONLY,
+    set_sync_direction,
+    sync_direction,
+)
 from mtee.plugins.remote.engine import (  # pyright: ignore[reportMissingImports]
     MANUAL,
     SyncEngine,
@@ -219,3 +225,60 @@ def test_a_failed_operation_waits_until_retry_sends_it(qtbot: QtBot, device: Dev
         row["state"] for row in device.store.connection().execute("SELECT state FROM remote_queue")
     ]
     assert states == ["done"]
+
+
+def queue_rows(device: Device) -> int:
+    return int(
+        device.store.connection().execute("SELECT COUNT(*) AS n FROM remote_queue").fetchone()["n"]
+    )
+
+
+def test_download_only_queues_and_sends_nothing(qtbot: QtBot, device: Device) -> None:
+    set_sync_direction(device.context, DOWNLOAD_ONLY)
+    device.add_file()
+
+    device.engine.request_pass()
+    wait_idle(qtbot, device.engine)
+    device.engine.apply_pending()
+    wait_idle(qtbot, device.engine)
+
+    assert device.items() == []
+    assert device.engine.pending == 0
+    assert queue_rows(device) == 0
+
+
+def test_download_only_leaves_a_queued_upload_waiting(qtbot: QtBot, device: Device) -> None:
+    set_sync_mode(device.context, MANUAL)
+    device.add_file()
+    device.engine.request_pass()
+    wait_idle(qtbot, device.engine)
+    assert device.engine.pending == 1
+
+    set_sync_direction(device.context, DOWNLOAD_ONLY)
+    device.engine.apply_pending()
+    wait_idle(qtbot, device.engine)
+
+    assert device.items() == []
+    assert device.engine.pending == 1, "the queued upload is not sent in download-only"
+
+
+def test_switching_back_to_both_queues_the_unlinked_tracks(qtbot: QtBot, device: Device) -> None:
+    set_sync_direction(device.context, DOWNLOAD_ONLY)
+    device.add_file()
+    device.engine.request_pass()
+    wait_idle(qtbot, device.engine)
+    assert device.items() == []
+
+    set_sync_direction(device.context, BOTH)
+    device.engine.request_pass()
+    wait_idle(qtbot, device.engine)
+
+    assert len(device.items()) == 1
+    assert device.engine.pending == 0
+
+
+def test_the_direction_is_both_by_default_and_refuses_another_value(device: Device) -> None:
+    assert sync_direction(device.context) == BOTH
+    with pytest.raises(ValueError, match="must be"):
+        set_sync_direction(device.context, "upload_only")
+    assert sync_direction(device.context) == BOTH

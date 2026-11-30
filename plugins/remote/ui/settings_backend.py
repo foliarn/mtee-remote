@@ -1,8 +1,9 @@
 """What the plugin's settings pages read and call: a ``QObject`` over the connection manager.
 
-The page only shows and asks; the rules live in ``connection.py``, ``folders.py`` and
-``first_match.py``. Server reads and writes run in jobs (``tasks.submit``). QML names are camel
-case, as Qt requires for properties and slots (``# noqa: N802``).
+The page only shows and asks; the rules live in ``connection.py``, ``engine.py`` and
+``first_match.py``. The folders are edited on the Sync page (``sync_page_backend.py``).
+Server reads and writes run in jobs (``tasks.submit``). QML names are camel case, as Qt
+requires for properties and slots (``# noqa: N802``).
 """
 
 from __future__ import annotations
@@ -29,8 +30,8 @@ from ..backups import (
     set_schedule,
 )
 from ..cache import cache_limit_gb, open_cache, set_cache_limit_gb
-from ..client import RemoteClient
 from ..connection import ConnectionManager
+from ..direction import BOTH, DOWNLOAD_ONLY, set_sync_direction, sync_direction
 from ..engine import (
     SyncEngine,
     auto_pull_on,
@@ -41,19 +42,13 @@ from ..engine import (
     sync_mode,
 )
 from ..fetch import download_new, set_download_new
-from ..first_match import DONE_SETTING, REF_COMPARE, FirstMatchController
-from ..folders import (
-    checked_local_subpath,
-    clean_subpath,
-    folder_row,
-    local_folders,
-    watched_path,
-)
+from ..first_match import DONE_SETTING
 from ..offload import format_size
 from ..records import set_travel, travel_rows
 from ..sources import set_stream_level, stream_level
-from ..store import FolderMapping, RemoteStore
+from ..store import RemoteStore
 from ..tasks import submit
+from .sync_setup_backend import SETUP_DIALOG_ID
 
 _KIND_TEXT = {"desktop": "Windows", "phone": "Phone", "web": "Browser"}
 
@@ -114,19 +109,6 @@ def last_seen_text(value: Any, now: datetime) -> str:
     return f"last seen on {seen:%Y-%m-%d}"
 
 
-def _read_folders(
-    context: PluginContext, store: RemoteStore, client: RemoteClient
-) -> tuple[list[dict[str, str]], list[dict[str, object]]]:
-    """The server roots (id and name) and the rows of the watched folders. A job thread."""
-    roots = [
-        {"rootId": str(root.get("root_id", "")), "name": str(root.get("name", ""))}
-        for root in client.roots()
-    ]
-    names = {root["rootId"]: root["name"] for root in roots}
-    rows = [folder_row(folder, names) for folder in local_folders(context, store.mappings())]
-    return roots, rows
-
-
 class SettingsBackend(QObject):
     """The backend of ``ui/settings.qml``: properties to read and slots to call."""
 
@@ -136,17 +118,13 @@ class SettingsBackend(QObject):
         self,
         context: PluginContext,
         connection: ConnectionManager,
-        first_match: FirstMatchController,
         engine: SyncEngine,
     ) -> None:
         super().__init__()
         self._context = context
         self._connection = connection
-        self._first_match = first_match
         self._engine = engine
         self._store = RemoteStore(context)
-        self._server_roots: list[dict[str, str]] = []
-        self._folder_rows: list[dict[str, object]] = []
         # The backups (plan 126.8): the list and the retention as the server last answered.
         self._backup_raw: list[dict[str, Any]] = []
         self._backup_rows: list[dict[str, object]] = []
@@ -197,14 +175,6 @@ class SettingsBackend(QObject):
     def devices(self) -> list[dict[str, Any]]:
         return device_rows(self._connection.devices, datetime.now(UTC))
 
-    @Property(list, notify=changed)
-    def serverRoots(self) -> list[dict[str, str]]:  # noqa: N802
-        return list(self._server_roots)
-
-    @Property(list, notify=changed)
-    def folderRows(self) -> list[dict[str, object]]:  # noqa: N802
-        return list(self._folder_rows)
-
     @Slot(str, str, str, str)
     def connectTo(  # noqa: N802
         self, url: str, user: str, password: str, device_name: str
@@ -246,16 +216,29 @@ class SettingsBackend(QObject):
         return self._context.settings.get(DONE_SETTING, "") == "true"
 
     @Property(bool, notify=changed)
+    def sendChanges(self) -> bool:  # noqa: N802
+        """True when this computer's changes are sent to the server (direction both ways)."""
+        return sync_direction(self._context) == BOTH
+
+    @Slot(bool)
+    def setSendChanges(self, value: bool) -> None:  # noqa: N802
+        """Send this computer's changes or not; the next pass queues or stops them (plan 141)."""
+        set_sync_direction(self._context, BOTH if value else DOWNLOAD_ONLY)
+        self.changed.emit()
+        self._engine.request_pass()
+
+    @Slot()
+    def openSetup(self) -> None:  # noqa: N802
+        """Open the sync setup dialog (its three steps)."""
+        self._context.open_dialog(SETUP_DIALOG_ID, "")
+
+    @Property(bool, notify=changed)
     def autoPull(self) -> bool:  # noqa: N802
         return auto_pull_on(self._context)
 
     @Property(bool, notify=changed)
     def downloadNew(self) -> bool:  # noqa: N802
         return download_new(self._context)
-
-    @Property(bool, notify=changed)
-    def fetching(self) -> bool:
-        return self._engine.fetching
 
     @Property(list, notify=changed)
     def travelRows(self) -> list[dict[str, Any]]:  # noqa: N802
@@ -297,10 +280,6 @@ class SettingsBackend(QObject):
         """Download a new server track into its folder, or show it as Server only."""
         set_download_new(self._context, value)
         self.changed.emit()
-
-    @Slot()
-    def fetchNow(self) -> None:  # noqa: N802
-        self._engine.fetch_now()
 
     @Slot(int)
     def setIdleDelayMinutes(self, minutes: int) -> None:  # noqa: N802
@@ -509,9 +488,11 @@ class SettingsBackend(QObject):
 
     @Property(str, notify=changed)
     def cacheText(self) -> str:  # noqa: N802
+        """The used size and the limit, e.g. ``Using 1.2 GB of 10 GB``; read in a job first."""
         if self._cache_bytes is None:
             return "Reading the cache…"
-        return f"Using {format_size(self._cache_bytes)}"
+        limit = cache_limit_gb(self._context)
+        return f"Using {format_size(self._cache_bytes)} of {limit} GB"
 
     @Slot(str)
     def setStreamLevel(self, level: str) -> None:  # noqa: N802
@@ -568,79 +549,4 @@ class SettingsBackend(QObject):
             return
         if result is not None:
             self._cache_bytes = result
-        self.changed.emit()
-
-    # -- folders -------------------------------------------------------------------------
-    @Slot()
-    def loadFolders(self) -> None:  # noqa: N802
-        """Read the server folders and the watched folders, in a job."""
-        client = self._connection.client()
-        if client is None:
-            return
-        store = self._store
-        context = self._context
-        submit(
-            context,
-            "Reading the server folders",
-            lambda _job: _read_folders(context, store, client),
-            self._on_folders,
-            visible=False,
-        )
-
-    @Slot(str, str, str, str)
-    def saveFolder(  # noqa: N802
-        self, path: str, root_id: str, local_subpath: str, subpath: str
-    ) -> None:
-        """Link a watched folder, or one of its subfolders, to a server folder. Writes in a job."""
-        try:
-            local = watched_path(self._context, path)
-            local_cleaned = checked_local_subpath(local, local_subpath)
-            cleaned = clean_subpath(subpath)
-        except ValueError as error:
-            self._context.notify(str(error))
-            return
-        if not root_id:
-            self._context.notify("Choose the server folder to sync with.")
-            return
-        mapping = FolderMapping(local, root_id, cleaned, local_cleaned)
-        store = self._store
-        submit(
-            self._context,
-            "Saving the folder link",
-            lambda _job: store.save_mapping(mapping),
-            lambda _result, error: self._after_write(error),
-            visible=False,
-        )
-
-    @Slot(str)
-    def removeFolder(self, path: str) -> None:  # noqa: N802
-        """Remove the link of a watched folder. Existing links of its tracks stay."""
-        store = self._store
-        submit(
-            self._context,
-            "Removing the folder link",
-            lambda _job: store.remove_mapping(path),
-            lambda _result, error: self._after_write(error),
-            visible=False,
-        )
-
-    @Slot()
-    def compareNow(self) -> None:  # noqa: N802
-        """Run the first match again, now. It only adds links when the person starts the sync."""
-        self._first_match.run(REF_COMPARE)
-
-    def _after_write(self, error: BaseException | None) -> None:
-        if error is not None:
-            self._context.notify(str(error) or type(error).__name__)
-        self.loadFolders()
-
-    def _on_folders(
-        self,
-        result: tuple[list[dict[str, str]], list[dict[str, object]]] | None,
-        error: BaseException | None,
-    ) -> None:
-        if error is not None or result is None:
-            self._context.notify(str(error) or type(error).__name__)
-            return
-        self._server_roots, self._folder_rows = result
         self.changed.emit()

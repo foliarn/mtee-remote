@@ -56,10 +56,17 @@ Column {
         onAction: page.backend.clearCache()
     }
 
-    Item {
-        // Reads the size of the stream cache when the tab is opened.
-        objectName: "remoteCacheLoader"
-        visible: false
-        Component.onCompleted: if (page.backend) page.backend.refreshCache()
+    // The core sets backend after the page is created, so the size is read when it arrives (the
+    // creation of the page is too early: the backend is still unset then).
+    onBackendChanged: if (page.backend) page.backend.refreshCache()
+
+    // While the tab is open, the size is read again every few seconds: a song that playback keeps
+    // in the cache shows at once, and Clear cache answers through the backend's own job.
+    Timer {
+        objectName: "remoteCacheTimer"
+        interval: 5000
+        repeat: true
+        running: page.visible && !!page.backend
+        onTriggered: page.backend.refreshCache()
     }
 }

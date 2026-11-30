@@ -7,9 +7,13 @@ It runs only once the first match is done. One pass runs at a time: a request ma
 one more pass when the first one ends. Before a pass, the downloads of new items are linked once
 their file is in the library (``link_pending_imports``).
 
-The fetch (server to computer) runs on Fetch (``fetch_now``) and, when *Auto pull* is on, in the
-long-poll loop of ``pull.AutoPull``. The work runs in jobs (``tasks.submit``); this object lives on
-the graphical thread.
+A Sync press (``request_pass`` then ``fetch_now``) is an explicit request: ``fetch_now`` queues a
+quick pass that sends the files still for 5 seconds (not the idle delay of the automatic passes).
+The fetch (server to computer) first asks the server to rescan the caller's roots, so files added
+by hand on the server show up. A manual fetch is one request, never a long poll. When *Auto pull*
+is on, the long-poll loop of ``pull.AutoPull`` runs the fetch. A pass or a fetch that finishes
+without error stores the time as ``last_sync_utc`` (the Sync page shows it). The work runs in
+jobs (``tasks.submit``); this object lives on the graphical thread.
 """
 
 from __future__ import annotations
@@ -26,7 +30,8 @@ from mtee.plugins.api import JobContext, JobId, PluginContext
 
 from . import maintenance
 from .backups import is_due, run_automatic
-from .client import NetworkError, RemoteClient
+from .client import ApiError, NetworkError, RemoteClient
+from .direction import DOWNLOAD_ONLY, sync_direction
 from .fetch import FetchResult, fetch_once, link_pending_imports
 from .first_match import sync_is_set_up
 from .pull import AutoPull
@@ -40,10 +45,12 @@ from .push import (
 )
 from .records import push_records
 from .sources import refresh_server_only
-from .store import RemoteStore
+from .store import RemoteStore, utc_now
 from .tasks import submit
 
 SYNC_MODE_KEY = "sync_mode"
+# The time (UTC, ISO 8601) of the last pass or fetch that finished without an error (the Sync page).
+LAST_SYNC_KEY = "last_sync_utc"
 IDLE_DELAY_KEY = "idle_delay_s"
 AUTO_PULL_KEY = "auto_pull"
 AUTO = "auto"
@@ -52,6 +59,11 @@ MODES = (AUTO, MANUAL)
 DEFAULT_IDLE_DELAY_S = 120
 MAX_IDLE_DELAY_S = 3600
 PASS_INTERVAL_MS = 60_000
+# A Sync press sends a file that has been still for this long (the automatic passes wait longer).
+SYNC_IDLE_S = 5
+# A Sync press waits this long at most for the server's rescan and hashing to end.
+SCAN_WAIT_S = 30.0
+SCAN_POLL_S = 0.2
 STATUS_ICON = "repeat"
 CONNECTED = "connected"
 
@@ -77,6 +89,11 @@ def set_sync_mode(context: PluginContext, mode: str) -> None:
     if mode not in MODES:
         raise ValueError("The sync mode must be Auto or Manual.")
     context.settings.set(SYNC_MODE_KEY, mode)
+
+
+def last_sync(context: PluginContext) -> str:
+    """The stored time of the last finished pass or fetch, in UTC; empty when there was none."""
+    return context.settings.get(LAST_SYNC_KEY, "") or ""
 
 
 def auto_pull_on(context: PluginContext) -> bool:
@@ -132,6 +149,41 @@ def _count(value: int, noun: str) -> str:
     return f"{value:,} {noun}" if value == 1 else f"{value:,} {noun}s"
 
 
+def _scan_then_fetch(
+    context: PluginContext, store: RemoteStore, client: RemoteClient, job: JobContext
+) -> FetchResult:
+    """Ask the server to rescan the roots, wait for the scan, then fetch its changes (on a job)."""
+    _scan_on_server(client, job)
+    return fetch_once(context, store, client, job)
+
+
+def _scan_on_server(client: RemoteClient, job: JobContext) -> None:
+    """Rescan the caller's roots and wait (30 s at most) until the scan and its hashing have ended.
+
+    The fetch skips a new server item until the server has hashed it (its SHA-256 is then in the
+    journal entry), so the wait covers the pending hashes too. A server without the scan route
+    (404) is an older one: the fetch goes on without the rescan.
+    """
+    try:
+        client.scan_roots()
+    except ApiError as error:
+        if error.status == 404:
+            return
+        raise
+    deadline = time.monotonic() + SCAN_WAIT_S
+    while time.monotonic() < deadline:
+        job.raise_if_cancelled()
+        try:
+            status = client.library_status()
+        except ApiError as error:
+            if error.status == 404:
+                return
+            raise
+        if not status.get("scanning") and not status.get("pending"):
+            return
+        time.sleep(SCAN_POLL_S)
+
+
 class SyncEngine(QObject):
     """Runs the push passes. ``changed`` tells the Settings page that the queue or state moved."""
 
@@ -145,6 +197,7 @@ class SyncEngine(QObject):
         self._busy = False
         self._again = False
         self._again_send = False
+        self._again_quick = False
         self._closed = False
         self._job: JobId | None = None
         self._pull = AutoPull(context, self._store)
@@ -224,7 +277,12 @@ class SyncEngine(QObject):
         self._pull.start(client)
 
     def fetch_now(self) -> None:
-        """Fetch the changes of the server now (the Fetch button), in a job."""
+        """A Sync press (the window's button and the Sync page): send, rescan, then fetch.
+
+        It queues a quick pass, which sends the files still for ``SYNC_IDLE_S`` (a press is an
+        explicit request, so the idle delay of the automatic passes does not apply). The fetch job
+        first asks the server to rescan the caller's roots, so files added by hand appear.
+        """
         if self._closed:
             return
         if self._link.state != CONNECTED:
@@ -236,12 +294,14 @@ class SyncEngine(QObject):
         client = self._link.client()
         if client is None:
             return
+        # Runs after a pass that is already running, if there is one (one pass at a time).
+        self._start(send=True, quick=True)
         self._fetching = True
         self.changed.emit()
         self._fetch_job = submit(
             self._context,
             "Fetching changes from MTEE Remote",
-            lambda job: fetch_once(self._context, self._store, client, job),
+            lambda job: _scan_then_fetch(self._context, self._store, client, job),
             self._on_fetched,
             summary=FetchResult.summary,
         )
@@ -262,19 +322,23 @@ class SyncEngine(QObject):
             self._backup_job = None
 
     # -- one pass -------------------------------------------------------------------------
-    def _start(self, send: bool | None) -> None:
+    def _start(self, send: bool | None, *, quick: bool = False) -> None:
+        """Run a pass; ``quick`` (a Sync press) sends the files still for ``SYNC_IDLE_S``."""
         if self._closed or self._link.state != CONNECTED or not self._first_match_done():
             return
         if self._busy:
             self._again = True
             self._again_send = self._again_send or send is True
+            self._again_quick = self._again_quick or quick
             return
         client = self._link.client()
         if client is None:
             return
         will_send = sync_mode(self._context) == AUTO if send is None else send
-        idle = idle_delay_s(self._context)
-        visible = will_send and self.pending > 0
+        idle = SYNC_IDLE_S if quick else idle_delay_s(self._context)
+        # A download-only pass sends nothing, so it never shows the "queued" sentence.
+        download_only = sync_direction(self._context) == DOWNLOAD_ONLY
+        visible = will_send and not download_only and self.pending > 0
         self._busy = True
         self.changed.emit()
         self._job = submit(
@@ -290,6 +354,9 @@ class SyncEngine(QObject):
         """The pass itself, on a job thread: link the downloads, detect, then send in Auto mode."""
         link_pending_imports(self._context, self._store, job)
         refresh_server_only(self._context, self._store)
+        if sync_direction(self._context) == DOWNLOAD_ONLY:
+            # Only from the server: nothing is detected, queued or sent (plan 141).
+            return PassResult(DetectReport(), None)
         detected = detect_changes(
             self._context, self._store, idle_delay_s=idle, now=time.time(), job=job
         )
@@ -318,6 +385,10 @@ class SyncEngine(QObject):
             return
         if error is not None and not isinstance(error, NetworkError):
             self._context.log.warning("The sync pass failed: %s", error)
+        # A pass that could not reach the server did not sync: it does not count as the last sync.
+        stopped = result is not None and result.queued is not None and result.queued.stopped
+        if error is None and result is not None and not stopped:
+            self._context.settings.set(LAST_SYNC_KEY, utc_now())
         # The header icon showed the progress of this pass: the connection state comes back.
         self._link.refresh_status()
         self._context.availability_changed(None)
@@ -325,9 +396,11 @@ class SyncEngine(QObject):
         self._maybe_backup()
         if self._again:
             send = True if self._again_send else None
+            quick = self._again_quick
             self._again = False
             self._again_send = False
-            self._start(send)
+            self._again_quick = False
+            self._start(send, quick=quick)
 
     def maintain_if_due(self) -> None:
         """Trim the queue, the log and the hash cache once a day, in a hidden job."""
@@ -384,6 +457,8 @@ class SyncEngine(QObject):
             return
         # The job ends with its sentence (the result, or the readable error) in the
         # notifications of the header: nothing more is announced here.
+        if error is None:
+            self._context.settings.set(LAST_SYNC_KEY, utc_now())
         del result, error
         self._context.availability_changed(None)
         self.changed.emit()

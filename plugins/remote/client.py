@@ -16,7 +16,7 @@ import os
 import socket
 import ssl
 import threading
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, TypeGuard
@@ -429,18 +429,6 @@ class RemoteClient:
         return f"{self.base_url}/api/v1/items/{quote(item_id, safe='')}/stream?" + _stream_query(
             level, codecs
         )
-
-    def prepare_stream(self, item_id: str, level: str, codecs: Sequence[str] = ()) -> bool:
-        """Start the transcode of an item at a level; return True when it is ready to stream."""
-        status, _, data = self.request(
-            "POST",
-            f"/api/v1/items/{quote(item_id, safe='')}/prepare?" + _stream_query(level, codecs),
-        )
-        parsed = _object(_json_body(status, data), status)
-        ready = parsed.get("ready")
-        if not isinstance(ready, bool):
-            raise ApiError(status, "bad_response", _UNREADABLE)
-        return ready
 
     def cover(self, item_id: str, size: str = "m") -> bytes | None:
         """The JPEG cover of an item at ``size`` (s, m or l); None when the item has no cover."""
@@ -887,6 +875,21 @@ class RemoteClient:
         parsed = _object(_json_body(status, data), status)
         return _object(parsed.get("layers"), status)
 
+    def analyse_item(self, item_id: str) -> None:
+        """Ask the server to analyse an item first; the result comes back as track data (202)."""
+        status, _, data = self.request("POST", f"/api/v1/items/{quote(item_id, safe='')}/analyse")
+        _object(_json_body(status, data), status)
+
+    def waveform(self, item_id: str) -> dict[str, Any] | None:
+        """The waveform of an item (``duration_us``, ``points``); ``None`` while it is computed.
+
+        The server answers 202 while it computes the waveform and 200 with the waveform after that.
+        """
+        status, _, data = self.request("GET", f"/api/v1/items/{quote(item_id, safe='')}/waveform")
+        if status == 202:
+            return None
+        return _object(_json_body(status, data), status)
+
     def records_settings(self) -> dict[str, Any]:
         """Every synced setting of the account, as ``key: value``."""
         status, _, data = self.request("GET", "/api/v1/records/settings")
@@ -898,6 +901,81 @@ class RemoteClient:
         status, _, data = self.request("PUT", "/api/v1/records/settings", json=values)
         parsed = _object(_json_body(status, data), status)
         return _object(parsed.get("settings"), status)
+
+    def likes(self) -> dict[str, Any]:
+        """The liked items of the account, with the set's revision: ``{revision, likes}``."""
+        status, _, data = self.request("GET", "/api/v1/records/likes")
+        return _object(_json_body(status, data), status)
+
+    def put_likes(
+        self,
+        base_revision: int | None,
+        add: Sequence[str] = (),
+        remove: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Add and remove liked items; the server answers with the whole set and its revision.
+
+        A stale ``base_revision`` is not refused: the likes merge. An added item must be the
+        account's own, else the server answers 404.
+        """
+        body: dict[str, Any] = {"add": list(add), "remove": list(remove)}
+        if base_revision is not None:
+            body["base_revision"] = base_revision
+        status, _, data = self.request("PUT", "/api/v1/records/likes", json=body)
+        return _object(_json_body(status, data), status)
+
+    def avatar(self, known_sha256: str = "") -> AvatarFile | None:
+        """The avatar of the account; None when none is set.
+
+        With ``known_sha256`` the server answers 304 when that picture is still the current one: the
+        result then has the same sha256 and no data (``data`` is empty).
+        """
+        headers = {"If-None-Match": f'"{known_sha256}"'} if known_sha256 else {}
+        try:
+            status, response, data = self.request("GET", "/api/v1/records/avatar", headers=headers)
+        except ApiError as error:
+            if error.status == 404:
+                return None
+            raise
+        content_type = response.get("content-type", "")
+        etag = response.get("etag", "").strip('"')
+        if status == 304:
+            return AvatarFile(sha256=known_sha256, content_type="", data=b"")
+        if not etag:
+            raise ApiError(status, "bad_response", _UNREADABLE)
+        return AvatarFile(sha256=etag, content_type=content_type, data=data)
+
+    def put_avatar(self, data: bytes, content_type: str) -> str:
+        """Set the avatar of the account to the picture ``data``; the server answers its sha256."""
+        status, _, body = self.request(
+            "PUT", "/api/v1/records/avatar", body=data, headers={"Content-Type": content_type}
+        )
+        parsed = _object(_json_body(status, body), status)
+        sha256 = parsed.get("sha256")
+        if not isinstance(sha256, str) or not sha256:
+            raise ApiError(status, "bad_response", _UNREADABLE)
+        return sha256
+
+    def scan_roots(self) -> int:
+        """Queue a rescan of the caller's roots on the server (files added by hand); the count."""
+        status, _, data = self.request("POST", "/api/v1/roots/scan")
+        return int(_object(_json_body(status, data), status).get("queued", 0))
+
+    def put_tags(
+        self, item_id: str, base_revision: int, changes: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Write tags into the item's file on the server as its next revision; return the item.
+
+        ``changes`` maps tag fields to text (``None`` removes a tag). A stale ``base_revision``
+        raises ``ApiError`` with the code ``conflict``.
+        """
+        status, _, data = self.request(
+            "PUT",
+            f"/api/v1/items/{quote(item_id, safe='')}/tags",
+            json={"base_revision": base_revision, "changes": dict(changes)},
+        )
+        parsed = _object(_json_body(status, data), status)
+        return _object(parsed.get("item"), status)
 
     @contextlib.contextmanager
     def _stream(self, path: str, headers: dict[str, str]) -> Iterator[http.client.HTTPResponse]:
@@ -1033,3 +1111,12 @@ def _list_of(parsed: dict[str, Any], key: str, status: int) -> list[dict[str, An
     if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
         raise ApiError(status, "bad_response", _UNREADABLE)
     return items
+
+
+@dataclass(frozen=True)
+class AvatarFile:
+    """The avatar the server holds: its sha256, its content type and its bytes (empty on a 304)."""
+
+    sha256: str
+    content_type: str
+    data: bytes

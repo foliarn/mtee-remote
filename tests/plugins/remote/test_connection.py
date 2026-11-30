@@ -318,3 +318,23 @@ def test_a_device_of_the_account_can_be_revoked_and_this_one_cannot(
     settle(qtbot, manager)
     assert spare_id not in [device["device_id"] for device in manager.devices]
     assert manager.state == "connected"
+
+
+def test_a_token_revoked_elsewhere_also_emits_signed_out_for_the_catalog(
+    qtbot: QtBot, env: Env, remote_server: RemoteServer
+) -> None:
+    manager = connected_manager(qtbot, env, remote_server, "Test: catalog")
+    signed_out: list[bool] = []
+    manager.signedOut.connect(lambda: signed_out.append(True))
+    _, other_token = RemoteClient(remote_server.url).login(
+        remote_server.username, remote_server.password, "Test: other catalog"
+    )
+    other = RemoteClient(remote_server.url, other_token)
+    other.revoke_device(manager.device_id)
+
+    manager.check_now()
+    wait_for(qtbot, manager, "disconnected")
+
+    # The 401 forgets the session like a Disconnect: the catalog is forgotten through signedOut.
+    assert signed_out == [True]
+    other.logout()

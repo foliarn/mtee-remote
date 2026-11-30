@@ -16,15 +16,19 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
+from mtee.domain.jobs import JobCancelledError
 from mtee.plugins.api import JobContext, PluginContext
 
+from .cache import StreamCache, ext_of, open_cache
 from .client import ApiError, RemoteClient
 from .connection import ConnectionManager
+from .covers import CoverStore, PrefetchResult, prefetch_covers
 from .fetch import _FETCH_LOCK, JOURNAL_CURSOR, _refresh_views, _store_cursor
 from .first_match import sync_is_set_up
+from .records import TRACK_DATA_PULLED_SETTING, backfill_track_data
 from .sources import server_row, source_track_of
 from .store import RemoteStore, upsert_server_item
 from .tasks import submit
@@ -43,6 +47,7 @@ class CatalogResult:
     added: int = 0
     removed: int = 0
     skipped: int = 0
+    new_ids: list[str] = field(default_factory=list)
 
     def summary(self) -> str:
         noun = "song" if self.count == 1 else "songs"
@@ -135,13 +140,14 @@ def _store_page(
             if item_id not in known:
                 known.add(item_id)
                 result.added += 1
+                result.new_ids.append(item_id)
     if not stored:
         return
     marks = ",".join("?" for _ in stored)
     pending = (
         store.connection()
         .execute(
-            f"SELECT item_id, relative_path, metadata_json FROM remote_server_items"
+            f"SELECT item_id, relative_path, size_bytes, metadata_json FROM remote_server_items"
             f" WHERE item_id IN ({marks}) AND item_id NOT IN (SELECT item_id FROM remote_links)",
             stored,
         )
@@ -151,7 +157,10 @@ def _store_page(
         return
     tracks = [
         source_track_of(
-            str(row["item_id"]), str(row["relative_path"]), _metadata_of(row["metadata_json"])
+            str(row["item_id"]),
+            str(row["relative_path"]),
+            _metadata_of(row["metadata_json"]),
+            size_bytes=int(row["size_bytes"]),
         )
         for row in pending
     ]
@@ -228,19 +237,67 @@ def forget_catalog(context: PluginContext, store: RemoteStore) -> None:
     context.settings.delete(READ_SETTING)
 
 
+def hide_uncached(
+    context: PluginContext, store: RemoteStore, is_connected: Callable[[], bool] = lambda: False
+) -> int:
+    """Make the server-only songs without a verified cached copy unavailable; return how many.
+
+    A song with a copy in the stream cache whose SHA-256 is the server's stays available, so it
+    plays offline. The others are removed from the track sources: their ids and playlist entries
+    stay, and the views grey them at once. The removal holds the fetch lock and checks
+    ``is_connected`` inside
+    it, so a catalog read that lists the songs again is never undone by a late hide. Runs on a job
+    thread.
+    """
+    cache = open_cache(context)
+    rows = (
+        store.connection()
+        .execute(
+            "SELECT item_id, relative_path, sha256 FROM remote_server_items WHERE item_id NOT IN"
+            " (SELECT item_id FROM remote_links)"
+        )
+        .fetchall()
+    )
+    gone = [str(row["item_id"]) for row in rows if not _has_verified_copy(cache, row)]
+    if not gone:
+        return 0
+    with _FETCH_LOCK:
+        if is_connected():
+            return 0
+        return context.track_sources.remove(gone)
+
+
+def _has_verified_copy(cache: StreamCache, row: Any) -> bool:
+    """Whether the cache holds the item's copy at its SHA-256 (checked as it is read)."""
+    sha256 = row["sha256"]
+    if not isinstance(sha256, str):
+        return False
+    try:
+        path = cache.lookup(str(row["item_id"]), sha256, ext_of(str(row["relative_path"])))
+        return path is not None
+    except ValueError:
+        # A row whose identifier or hash the cache does not accept has no copy.
+        return False
+
+
 class CatalogReader:
     """Reads the catalog at each connection, and forgets it on a sign-out. Graphical thread only.
 
     ``add_listener`` functions run on the graphical thread after a read or a forget; none runs after
-    ``shutdown``.
+    ``shutdown``. Any state but connected hides the server songs without a cached copy (a job).
     """
 
     def __init__(
-        self, context: PluginContext, store: RemoteStore, connection: ConnectionManager
+        self,
+        context: PluginContext,
+        store: RemoteStore,
+        connection: ConnectionManager,
+        covers: CoverStore | None = None,
     ) -> None:
         self._context = context
         self._store = store
         self._connection = connection
+        self._covers = covers or CoverStore(context.data_dir)
         self._listeners: list[Callable[[], None]] = []
         self._running = False
         self._forget_after_read = False
@@ -253,9 +310,37 @@ class CatalogReader:
         self._closed = True
 
     def on_state(self, state: str) -> None:
-        """A connection was made: the catalog is read."""
+        """Connected: the catalog is read. Offline (or an error) hides the uncached songs.
+
+        ``connecting`` and ``disconnected`` hide nothing: at start the songs stay as they were until
+        the check answers, so they do not grey out for the few seconds of every start, and a
+        sign-out forgets them anyway (``forget``).
+        """
         if state == "connected":
             self.start()
+        elif state in ("offline", "error"):
+            self._hide()
+
+    def _hide(self) -> None:
+        """Hide the server songs with no cached copy, in a hidden job (see ``hide_uncached``)."""
+        if self._closed:
+            return
+        context = self._context
+        store = self._store
+        connection = self._connection
+        submit(
+            context,
+            "Hiding the server songs that are not kept here",
+            lambda _job: hide_uncached(
+                context, store, is_connected=lambda: connection.state == "connected"
+            ),
+            self._on_hidden,
+            visible=False,
+        )
+
+    def _on_hidden(self, _result: int | None, error: BaseException | None) -> None:
+        if error is not None and not self._closed:
+            self._context.log.warning("Hiding the server songs failed: %s", error)
 
     def start(self) -> None:
         """Read the catalog in a job, unless a read runs or there is no connection."""
@@ -301,7 +386,81 @@ class CatalogReader:
             return
         if error is None and result is not None:
             self._context.settings.set(READ_SETTING, "true")
+            self._start_covers()
+            self._start_track_data(result.new_ids)
         self._notify()
+
+    def _start_covers(self) -> None:
+        """Download the missing covers in a hidden job (see ``prefetch_covers``).
+
+        It runs while the connection stays up and the plugin is loaded; a sign-out or an error ends
+        it.
+        """
+        client = self._connection.client()
+        if client is None or self._closed:
+            return
+        context = self._context
+        store = self._store
+        covers = self._covers
+        connection = self._connection
+
+        def still_connected() -> bool:
+            return not self._closed and connection.state == "connected"
+
+        submit(
+            context,
+            "Downloading the covers of the server songs",
+            lambda job: prefetch_covers(
+                context, store, covers, client, job, is_connected=still_connected
+            ),
+            self._on_covers,
+            visible=False,
+        )
+
+    def _on_covers(self, _result: PrefetchResult | None, error: BaseException | None) -> None:
+        if error is not None and not self._closed:
+            self._context.log.warning("Downloading the covers failed: %s", error)
+
+    def _start_track_data(self, new_ids: list[str]) -> None:
+        """Pull the analysis and loudness of the server songs in a hidden job (plan 144, W2a).
+
+        The first pass covers every server song, resumable (see ``backfill_track_data``); after it,
+        a read pulls only the songs it just listed. The job stops when the connection leaves
+        ``connected`` or the plugin unloads, and it leaves the fetch lock free.
+        """
+        done = self._context.settings.get(TRACK_DATA_PULLED_SETTING, "") == "true"
+        if done and not new_ids:
+            return
+        client = self._connection.client()
+        if client is None or self._closed:
+            return
+        context = self._context
+        store = self._store
+        connection = self._connection
+        item_ids = list(new_ids) if done else None
+
+        def still_connected() -> bool:
+            return not self._closed and connection.state == "connected"
+
+        submit(
+            context,
+            "Pulling the analysis of the server songs",
+            lambda job: backfill_track_data(
+                context,
+                store,
+                client,
+                job,
+                item_ids=item_ids,
+                is_connected=still_connected,
+            ),
+            self._on_track_data,
+            visible=False,
+        )
+
+    def _on_track_data(self, _result: int | None, error: BaseException | None) -> None:
+        # A cancelled pass (sign-out, offline, unload) is not an error: it resumes next time.
+        if error is not None and not isinstance(error, JobCancelledError) and not self._closed:
+            self._context.log.warning("Pulling the analysis of the server songs failed: %s", error)
 
     def _on_forgotten(self, _result: object, error: BaseException | None) -> None:
         if error is not None:

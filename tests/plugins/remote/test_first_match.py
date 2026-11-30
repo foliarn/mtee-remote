@@ -17,6 +17,10 @@ import pytest
 from mtee.plugins.remote.connection import (  # pyright: ignore[reportMissingImports]
     ConnectionManager,
 )
+from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
+    DOWNLOAD_ONLY,
+    set_sync_direction,
+)
 from mtee.plugins.remote.first_match import (  # pyright: ignore[reportMissingImports]
     FirstMatchController,
     MatchReport,
@@ -446,3 +450,21 @@ def test_a_later_start_sync_keeps_the_journal_cursor(
     run_start_sync(context, report, "later")
 
     assert journal_cursor(context) == "7"
+
+
+def test_download_only_links_and_marks_server_only_but_queues_no_upload(
+    tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser
+) -> None:
+    context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
+    set_sync_direction(context, DOWNLOAD_ONLY)
+    with signed_in(remote_server, username, password) as client:
+        report = build_match(context, client, [mapping], fake_job())
+
+    summary = apply_match(context, report)
+
+    assert summary.queued == 0
+    assert (summary.linked, summary.conflicts, summary.server_items) == (1, 1, 1)
+    conn = context.database.connection()
+    assert conn.execute("SELECT COUNT(*) AS n FROM remote_queue").fetchone()["n"] == 0
+    assert conn.execute("SELECT COUNT(*) AS n FROM remote_links").fetchone()["n"] == 1
+    assert conn.execute("SELECT COUNT(*) AS n FROM remote_server_items").fetchone()["n"] == 1

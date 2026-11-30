@@ -9,8 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+import mtee.plugins.remote.activity as activity_module  # pyright: ignore[reportMissingImports]
 import pytest
 from mtee.plugins.remote.activity import (  # pyright: ignore[reportMissingImports]  # pyright: ignore[reportMissingImports]
     BACKUPS_ID,
@@ -19,7 +20,9 @@ from mtee.plugins.remote.activity import (  # pyright: ignore[reportMissingImpor
     LOG_ID,
     MORE_CHANGES_ID,
     SHOWN_CHANGES,
+    SUGGEST_ID,
     SYNC_OFF_ROW,
+    SYNC_PAGE_KIND,
     RemoteActivity,
 )
 from mtee.plugins.remote.conflicts import (  # pyright: ignore[reportMissingImports]  # pyright: ignore[reportMissingImports]
@@ -31,7 +34,6 @@ from mtee.plugins.remote.conflicts import (  # pyright: ignore[reportMissingImpo
     ConflictFeature,
 )
 from mtee.plugins.remote.engine import (  # pyright: ignore[reportMissingImports]
-    AUTO,
     MANUAL,
     set_sync_mode,
 )
@@ -39,7 +41,6 @@ from mtee.plugins.remote.first_match import (  # pyright: ignore[reportMissingIm
     DONE_SETTING,
 )
 from mtee.plugins.remote.push import retry_failed  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.sources import remember_item  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     CONFLICT_OPEN,
     RemoteStore,
@@ -49,6 +50,7 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
 )
 from PySide6.QtCore import QObject, Signal
 from tests.plugins.remote.helpers import FakeLibrary, make_context, track
+from tests.plugins.remote.test_suggest import TRACKS, add_server_rows, library_of
 
 from mtee.plugins.api import (
     PaneAction,
@@ -67,6 +69,9 @@ class FakeEngine(QObject):
     def __init__(self) -> None:
         super().__init__()
         self.calls: list[str] = []
+        # The state the foot reads: a pass that sends, and the uploads that wait.
+        self.busy = False
+        self.pending = 0
 
     def request_pass(self) -> None:
         self.calls.append("pass")
@@ -157,22 +162,18 @@ def _action(contributions: list[Any], action_id: str) -> PaneAction:
     raise AssertionError(f"no action {action_id}")
 
 
-def test_the_activity_and_its_four_sections_are_contributed(harness: Harness) -> None:
+def test_the_window_is_one_activity_with_a_cog_and_sync_and_no_sections(harness: Harness) -> None:
     activity = [item for item in harness.contributions if isinstance(item, PluginActivity)]
     assert len(activity) == 1
     assert activity[0].activity_id == "remote"
     assert activity[0].title == "Remote"
     assert activity[0].icon == "cloud"
-    sections = [item for item in harness.contributions if isinstance(item, SidebarSection)]
-    assert [item.section_id for item in sections] == [
-        CHANGES_ID,
-        CONFLICTS_ID,
-        BACKUPS_ID,
-        LOG_ID,
-    ]
-    assert {item.activity for item in sections} == {"remote"}
-    for item in sections:
-        assert item.model is harness.view.model(item.section_id)
+    assert [action.action_id for action in activity[0].actions] == ["settings", "sync"]
+    assert activity[0].foot is harness.view.foot
+    # The folder tree is a section of this window, from explorer; the four lists are not sections.
+    assert [item for item in harness.contributions if isinstance(item, SidebarSection)] == []
+    for section_id in (CHANGES_ID, CONFLICTS_ID, BACKUPS_ID, LOG_ID):
+        assert harness.view.model(section_id) is not None
 
 
 def test_an_empty_plugin_says_sync_is_off_until_it_is_set_up(harness: Harness) -> None:
@@ -240,10 +241,8 @@ def test_a_conflict_row_names_the_track_and_its_reason_and_opens_its_tab(harness
     assert rows[0]["name"].startswith("a: ")
     assert rows[0]["tone"] == "warning"
 
-    activate = _section(harness.contributions, CONFLICTS_ID).activate
-    assert activate is not None
-    assert activate(conflict_id) == TabRequest(TAB_KIND, conflict_id)
-    assert activate("no-such-conflict") is None
+    assert harness.conflicts.run_waiting(conflict_id) == TabRequest(TAB_KIND, conflict_id)
+    assert harness.conflicts.run_waiting("no-such-conflict") is None
 
 
 def test_the_backups_list_the_ten_newest_with_date_and_kind(harness: Harness) -> None:
@@ -264,7 +263,7 @@ def test_the_backups_list_the_ten_newest_with_date_and_kind(harness: Harness) ->
     assert "Automatic" in rows[0]["name"]
     assert "Manual" in rows[1]["name"]
     assert rows[0]["count"] == "90 MB"
-    assert _section(harness.contributions, BACKUPS_ID).activate is None
+    assert harness.view.model(BACKUPS_ID).rows() == rows
 
 
 def test_the_log_is_newest_first_and_a_warning_has_the_warning_tone(harness: Harness) -> None:
@@ -290,38 +289,74 @@ def test_the_log_shows_the_last_hundred_lines(harness: Harness) -> None:
     assert rows[-1]["name"] == "line 5"
 
 
-def test_apply_fetch_and_sync_call_the_engine(harness: Harness) -> None:
-    _action(harness.contributions, "apply").run()
-    _action(harness.contributions, "fetch").run()
-    _action(harness.contributions, "sync").run()
-
-    assert harness.engine.calls == ["apply", "fetch", "pass"]
-
-
-def test_the_apply_action_has_the_check_icon_and_its_tooltip(harness: Harness) -> None:
-    apply = _action(harness.contributions, "apply")
-    assert apply.icon == "check"
-    assert apply.tip == "Apply pending changes"
+def _sync_view(harness: Harness, state: str, opened: list[str]) -> RemoteActivity:
+    """The window of the test with a connection in ``state`` and a recorder of the tabs opened."""
+    link = FakeLink()
+    link.state = state
+    context = replace(harness.context, open_tab=lambda kind, ref="": opened.append(kind))
+    return RemoteActivity(context, harness.store, harness.engine, harness.conflicts, link)
 
 
-def test_apply_is_a_text_button_drawn_in_manual_mode_only(harness: Harness) -> None:
-    apply = _action(harness.contributions, "apply")
-    assert apply.label == "Apply"
-    assert apply.visible is not None
-    assert apply.visible() is False  # Auto is the default
-    set_sync_mode(harness.context, MANUAL)
-    assert apply.visible() is True
-    set_sync_mode(harness.context, AUTO)
-    assert apply.visible() is False
+def test_sync_opens_the_sync_page_then_passes_and_fetches_when_connected_and_set_up(
+    harness: Harness,
+) -> None:
+    _set_up_sync(harness)
+    opened: list[str] = []
+    view = _sync_view(harness, "connected", opened)
+
+    _action(view.contributions(), "sync").run()
+
+    assert opened == [SYNC_PAGE_KIND]
+    assert harness.engine.calls == ["fetch"], "one call: fetch_now sends and gets"
+
+
+def test_sync_only_opens_the_sync_page_when_not_connected(harness: Harness) -> None:
+    _set_up_sync(harness)
+    opened: list[str] = []
+    view = _sync_view(harness, "offline", opened)
+
+    _action(view.contributions(), "sync").run()
+
+    assert opened == [SYNC_PAGE_KIND]
+    assert harness.engine.calls == [], "the page says Offline; nothing is sent"
+
+
+def test_sync_only_opens_the_sync_page_when_sync_is_not_set_up(harness: Harness) -> None:
+    opened: list[str] = []
+    view = _sync_view(harness, "connected", opened)
+
+    _action(view.contributions(), "sync").run()
+
+    assert opened == [SYNC_PAGE_KIND], "the page offers Set up sync; no setup dialog opens here"
+    assert harness.engine.calls == []
+
+
+def test_the_sync_action_is_labelled_sync_and_the_cog_is_a_settings_action(
+    harness: Harness,
+) -> None:
+    sync = _action(harness.contributions, "sync")
+    assert sync.label == "Sync"
+    assert sync.tip == "Sync"
+    settings = _action(harness.contributions, "settings")
+    assert settings.icon == "settings"
+    assert settings.tip == "Settings"
+    assert settings.label == ""
+
+
+def test_the_cog_opens_the_connection_page(harness: Harness) -> None:
+    pages: list[str] = []
+    context = replace(harness.context, open_plugin_page=pages.append)
+    view = RemoteActivity(context, harness.store, harness.engine, harness.conflicts, FakeLink())
+
+    _action(view.contributions(), "settings").run()
+
+    assert pages == ["connection"]
 
 
 def test_the_counts_are_the_operations_to_send_and_the_open_conflicts(harness: Harness) -> None:
-    changes = _section(harness.contributions, CHANGES_ID)
-    conflicts = _section(harness.contributions, CONFLICTS_ID)
     activity = next(item for item in harness.contributions if isinstance(item, PluginActivity))
-    assert changes.count is not None and conflicts.count is not None
     assert activity.badge is not None
-    assert (changes.count(), conflicts.count(), activity.badge()) == (0, 0, 0)
+    assert activity.badge() == 0
 
     with harness.store.transaction() as conn:
         enqueue(conn, kind="upload", track_id="t1", item_id=None)
@@ -339,9 +374,8 @@ def test_the_counts_are_the_operations_to_send_and_the_open_conflicts(harness: H
             state=CONFLICT_OPEN,
         )
 
-    # Pending (one) and blocked (one) count for Changes; the done one does not.
-    assert changes.count() == 2
-    assert conflicts.count() == 1
+    # Pending (one) and blocked (one) are listed for Changes; the done one is not.
+    assert [row["name"] for row in harness.rows(CHANGES_ID)] == ["Move b", "Upload a"]
     # The badge is the open conflicts plus the blocked operations.
     assert activity.badge() == 2
 
@@ -374,80 +408,134 @@ def test_refresh_asks_the_core_again_only_when_a_count_or_the_mode_changed(
     assert calls == [1, 1, 1, 1]
 
 
-def test_with_sync_off_the_foot_names_the_server_library_and_says_sync_is_off(
-    harness: Harness,
-) -> None:
-    harness.view.refresh()
-    assert harness.view.foot.rows() == [
-        {"text": "The server cannot be reached.", "tone": "warning"},
-        {"text": "Server library · 0 songs", "tone": "muted"},
-        {"text": "Sync is off", "tone": "muted"},
-    ]
-
-    remember_item(harness.store, {"item_id": "a", "root_id": "r", "relative_path": "a.flac"})
-    harness.view.refresh()
-    assert harness.view.foot.rows()[1] == {"text": "Server library · 1 song", "tone": "muted"}
-    remember_item(harness.store, {"item_id": "b", "root_id": "r", "relative_path": "b.flac"})
-    harness.view.refresh()
-    assert harness.view.foot.rows()[1] == {"text": "Server library · 2 songs", "tone": "muted"}
+def _window(harness: Harness, state: str) -> RemoteActivity:
+    """A window whose connection is in ``state``; the other parts are the harness's."""
+    link = FakeLink()
+    link.state = state
+    view = RemoteActivity(harness.context, harness.store, harness.engine, harness.conflicts, link)
+    view.refresh()
+    return view
 
 
-def test_with_sync_set_up_the_foot_keeps_the_connection_and_the_mode(harness: Harness) -> None:
+def test_connected_and_idle_the_foot_is_empty(harness: Harness) -> None:
     _set_up_sync(harness)
-    harness.view.refresh()
-    assert harness.view.foot.rows() == [
-        {"text": "The server cannot be reached.", "tone": "warning"},
-        {"text": "Auto sync", "tone": "muted"},
-    ]
+    view = _window(harness, "connected")
+    assert view.foot.rows() == []
 
 
-def test_the_foot_says_the_connection_then_the_mode_and_what_waits(harness: Harness) -> None:
-    _set_up_sync(harness)
-    activity = next(item for item in harness.contributions if isinstance(item, PluginActivity))
-    assert activity.foot is harness.view.foot
-    harness.view.refresh()
-    assert harness.view.foot.rows() == [
-        {"text": "The server cannot be reached.", "tone": "warning"},
-        {"text": "Auto sync", "tone": "muted"},
-    ]
-
-    with harness.store.transaction() as conn:
-        enqueue(conn, kind="upload", track_id="t1", item_id=None)
-    set_sync_mode(harness.context, MANUAL)
-    harness.view.refresh()
-    assert harness.view.foot.rows()[1] == {
-        "text": "Manual sync · 1 to apply",
-        "tone": "muted",
-    }
+def test_with_sync_off_and_connected_the_foot_is_empty_too(harness: Harness) -> None:
+    # Sync set-up is the Sync page's business: the foot says nothing while the link is up.
+    view = _window(harness, "connected")
+    assert view.foot.rows() == []
 
 
 @pytest.mark.parametrize(
-    ("state", "text", "expected"),
+    ("state", "text", "tone"),
     [
-        ("connected", "Connected. Server 0.3.0.", ("Connected. Server 0.3.0.", "secondary")),
-        (
-            "disconnected",
-            "Not connected.",
-            ("Not connected.", "muted"),
-        ),
-        ("error", "The password was refused.", ("The password was refused.", "warning")),
+        ("offline", "Offline", "warning"),
+        ("error", "Offline", "warning"),
     ],
 )
-def test_the_connection_line_follows_the_state(
-    harness: Harness, state: str, text: str, expected: tuple[str, str]
+def test_the_foot_says_offline_in_the_warning_tone(
+    harness: Harness, state: str, text: str, tone: str
 ) -> None:
-    link = FakeLink()
-    link.state = state
-    link.state_text = text
-    view = RemoteActivity(harness.context, harness.store, harness.engine, harness.conflicts, link)
+    _set_up_sync(harness)
+    view = _window(harness, state)
+    assert view.foot.rows() == [{"text": text, "tone": tone}]
+
+
+def test_the_foot_says_not_connected_and_nothing_else(harness: Harness) -> None:
+    view = _window(harness, "disconnected")
+    assert view.foot.rows() == [{"text": "Not connected", "tone": "muted"}]
+
+
+def test_the_foot_says_how_many_conflicts_wait_in_the_warning_tone(harness: Harness) -> None:
+    _set_up_sync(harness)
+    view = _window(harness, "connected")
+    with harness.store.transaction() as conn:
+        insert_conflict(
+            conn,
+            track_id="t1",
+            item_id="item-1",
+            local={"kind": "both_changed", "relative_path": "House/a.flac"},
+            server={"kind": "both_changed", "item_id": "item-1"},
+            state=CONFLICT_OPEN,
+        )
     view.refresh()
-    first = view.foot.rows()[0]
-    assert (first["text"], first["tone"]) == expected
-    if state == "disconnected":
-        assert view.foot.rows()[1] == {
-            "text": "Connect: Plugins > MTEE Remote.",
-            "tone": "muted",
-        }
+    assert view.foot.rows() == [{"text": "1 conflict", "tone": "warning"}]
+
+    with harness.store.transaction() as conn:
+        insert_conflict(
+            conn,
+            track_id="t2",
+            item_id="item-2",
+            local={"kind": "both_changed", "relative_path": "House/b.flac"},
+            server={"kind": "both_changed", "item_id": "item-2"},
+            state=CONFLICT_OPEN,
+        )
+    view.refresh()
+    assert view.foot.rows() == [{"text": "2 conflicts", "tone": "warning"}]
+
+
+class FakeFirstMatch:
+    """The first-match controller as the foot reads it: whether its match runs."""
+
+    def __init__(self) -> None:
+        self.running = False
+
+
+def test_the_foot_says_first_sync_while_the_match_runs_and_not_after(harness: Harness) -> None:
+    match = FakeFirstMatch()
+    link = FakeLink()
+    link.state = "connected"
+    view = RemoteActivity(
+        harness.context,
+        harness.store,
+        harness.engine,
+        harness.conflicts,
+        link,
+        first_match=cast(Any, match),
+    )
+    view.refresh()
+    assert view.foot.rows() == []
+
+    match.running = True
+    view.refresh()
+    assert view.foot.rows() == [{"text": "First sync · comparing", "tone": "muted"}]
+
+    match.running = False
+    view.refresh()
+    assert view.foot.rows() == []
+
+
+def test_the_foot_says_syncing_with_the_uploads_left_while_the_engine_sends(
+    harness: Harness,
+) -> None:
+    _set_up_sync(harness)
+    with harness.store.transaction() as conn:
+        enqueue(conn, kind="upload", track_id="t1", item_id=None)
+        enqueue(conn, kind="upload", track_id="t2", item_id=None)
+    view = _window(harness, "connected")
+    view.refresh()
+    assert view.foot.rows() == []
+
+    harness.engine.busy = True
+    harness.engine.pending = 2
+    view.refresh()
+    assert view.foot.rows() == [{"text": "Syncing · 2 left", "tone": "secondary"}]
+
+    harness.engine.busy = False
+    view.refresh()
+    assert view.foot.rows() == []
+
+
+def test_the_foot_gives_one_line_and_offline_comes_first(harness: Harness) -> None:
+    _set_up_sync(harness)
+    harness.engine.busy = True
+    harness.engine.pending = 3
+    view = _window(harness, "offline")
+    view.refresh()
+    assert view.foot.rows() == [{"text": "Offline", "tone": "warning"}]
 
 
 def _many_conflicts(
@@ -507,8 +595,7 @@ def test_the_bell_and_the_window_show_fifty_conflicts_then_a_row_for_the_rest(
     rows = harness.rows(CONFLICTS_ID)
     assert len(rows) == SHOWN + 1
     assert rows[-1] == {"id": MORE_ID, "name": "7 more conflicts…", "icon": "list"}
-    activate = _section(harness.contributions, CONFLICTS_ID).activate
-    assert activate is not None and activate(MORE_ID) == TabRequest(LIST_TAB_KIND, LIST_REF)
+    assert harness.conflicts.run_waiting(MORE_ID) == TabRequest(LIST_TAB_KIND, LIST_REF)
     assert len(harness.conflicts.list_rows()) == SHOWN + 7
 
 
@@ -525,20 +612,6 @@ def test_the_changes_show_the_problems_first_and_count_the_rest(harness: Harness
     assert len(rows) == SHOWN_CHANGES + 1
     assert rows[0]["tone"] == "warning", "a failed operation is listed first"
     assert rows[-1] == {"id": MORE_CHANGES_ID, "name": "10 more changes"}
-
-
-def test_retry_is_drawn_while_an_operation_failed_and_calls_the_engine(harness: Harness) -> None:
-    retry = _action(harness.contributions, "retry")
-    assert retry.label == "Retry"
-    assert retry.visible is not None and retry.visible() is False
-    with harness.store.transaction() as conn:
-        enqueue(conn, kind="upload", track_id="t1", item_id=None)
-        conn.execute("UPDATE remote_queue SET state = 'failed'")
-    assert retry.visible() is True
-
-    retry.run()
-
-    assert harness.engine.calls == ["retry"]
 
 
 def test_retry_failed_queues_the_failed_operations_again(harness: Harness) -> None:
@@ -563,3 +636,49 @@ def test_retry_failed_queues_the_failed_operations_again(harness: Harness) -> No
     log = harness.store.connection().execute("SELECT text FROM remote_log").fetchall()
     assert [row["text"] for row in log] == ["1 failed operations are queued again."]
     assert retry_failed(harness.store) == 0
+
+
+def test_a_strong_folder_suggestion_is_the_row_before_sync_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(activity_module, "submit", _run_inline)
+    context = library_of(tmp_path, TRACKS)
+    store = RemoteStore(context)
+    add_server_rows(store, "root-1", [f"music/{relative}" for relative in TRACKS])
+    view = RemoteActivity(context, store, FakeEngine(), _conflicts_of(context, store), FakeLink())
+
+    view.refresh()
+
+    rows = view.model(CHANGES_ID).rows()
+    assert rows == [
+        {
+            "id": SUGGEST_ID,
+            "name": "Music looks like the server's music · Set up sync",
+        },
+        SYNC_OFF_ROW,
+    ]
+
+
+def test_a_weak_folder_suggestion_adds_no_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(activity_module, "submit", _run_inline)
+    thirty = [f"Rock/A/{number}.flac" for number in range(30)]
+    context = library_of(tmp_path, thirty)
+    store = RemoteStore(context)
+    # Ten of the thirty tracks are on the server: enough votes, but a third of the sample.
+    add_server_rows(store, "root-1", [f"music/{relative}" for relative in thirty[:10]])
+    view = RemoteActivity(context, store, FakeEngine(), _conflicts_of(context, store), FakeLink())
+
+    view.refresh()
+
+    assert view.model(CHANGES_ID).rows() == [SYNC_OFF_ROW]
+
+
+def _run_inline(context: object, label: str, work: Any, done: Any, **_: Any) -> None:
+    """Run a job at once and call back at once."""
+    done(work(None), None)
+
+
+def _conflicts_of(context: PluginContext, store: RemoteStore) -> ConflictFeature:
+    return ConflictFeature(context, store, FakeLink(), lambda: "Studio", lambda: None)
