@@ -13,6 +13,7 @@ from __future__ import annotations
 import shutil
 import tarfile
 import tempfile
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -21,10 +22,17 @@ from typing import Any
 from .paths import Layout, Origin
 
 DOWNLOAD_TIMEOUT_S = 120
+PRIVATE_SOURCE_MESSAGE = "This server is updated from your PC: run scripts/deploy_server.ps1 there."
+# GitHub answers 404 to an anonymous request for a private repository.
+_NOT_PUBLIC_CODES = (401, 403, 404)
 
 
 class UpdateError(Exception):
     """The new source could not be installed; the installed one is unchanged."""
+
+
+class PrivateSourceError(UpdateError):
+    """The source cannot be downloaded anonymously: its repository is private or missing."""
 
 
 def download(origin: Origin, target: Path, opener: Callable[..., Any] | None = None) -> Path:
@@ -34,6 +42,12 @@ def download(origin: Origin, target: Path, opener: Callable[..., Any] | None = N
         reply = open_url(origin.tarball_url, timeout=DOWNLOAD_TIMEOUT_S)
         with reply, open(target, "wb") as handle:
             shutil.copyfileobj(reply, handle)
+    except urllib.error.HTTPError as error:
+        if error.code in _NOT_PUBLIC_CODES:
+            raise PrivateSourceError(PRIVATE_SOURCE_MESSAGE) from None
+        raise UpdateError(
+            f"The source of {origin.repo} ({origin.ref}) could not be downloaded: HTTP {error.code}"
+        ) from None
     except OSError as error:
         raise UpdateError(
             f"The source of {origin.repo} ({origin.ref}) could not be downloaded: {error}"

@@ -7,7 +7,10 @@ host with Docker.
 
 On the server host (Linux, Docker Engine with the Compose plugin):
 
-    curl -fsSL https://raw.githubusercontent.com/foliarn/mtee-remote/main/install.sh | sh
+    tar -xzf mtee-remote-<commit>.tar.gz && MTEE_REMOTE_TARBALL=mtee-remote-<commit>.tar.gz sh mtee-remote/server/install.sh
+
+(the repository is private: copy its archive to the server first; later updates come from
+`scripts/deploy_server.ps1` on your PC)
 
 The script:
 
@@ -31,7 +34,7 @@ Options, as environment variables in front of `sh`:
 | `MTEE_REMOTE_TARBALL` | | A local `.tar.gz` of the source, instead of the download. |
 | `MTEE_REMOTE_NO_START` | | Set to 1 not to start the interface at the end. |
 
-For example: `curl -fsSL …/install.sh | MTEE_REMOTE_REF=v0.2.0 sh`.
+For example: `MTEE_REMOTE_TARBALL=<archive> MTEE_REMOTE_NO_START=1 sh install.sh`.
 
 ## Use
 

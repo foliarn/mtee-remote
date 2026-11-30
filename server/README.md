@@ -26,9 +26,23 @@ MTEE Remote is licensed under the GNU Affero General Public License version 3 or
 ## Quick install with the admin program
 
 On the server host (Linux, Docker Engine with the Compose plugin), as a normal user that may use
-Docker:
+Docker. The repository is private, so the server cannot download it: the first install uses an
+archive of the commit, made on your PC and copied to the server.
 
-    curl -fsSL https://raw.githubusercontent.com/foliarn/mtee-remote/main/install.sh | sh
+On your PC, in the repository root, make the archive of the commit (here `HEAD`, or the commit you
+want), and copy it to the server, for example with `scp`:
+
+    git archive --format=tar.gz --prefix=mtee-remote/ -o mtee-remote.tar.gz <commit>
+
+On the server, unpack it and run the install script from it, with the archive and the commit
+(`MTEE_REMOTE_REF` is the name the admin program shows as the source it came from):
+
+    tar -xzf mtee-remote.tar.gz
+    MTEE_REMOTE_TARBALL="$HOME/mtee-remote.tar.gz" MTEE_REMOTE_REF=<commit> sh mtee-remote/server/install.sh
+
+Later updates are made from your PC, with `scripts/deploy_server.ps1` (see the
+[Deploy section](../README.md#deploy) of the root README). The admin program's Update key says so
+too, because it cannot download the private repository.
 
 The script installs the server source and `mtee-remote-admin`, a terminal program that asks the
 settings, builds and starts the server, creates the admin account and adopts the music folder.
@@ -193,12 +207,12 @@ not copied while it is being written:
 
 ## Upgrade
 
-    git pull
-    cd server
-    docker compose build
-    docker compose up -d
+From your PC, in the repository root:
 
-The database is copied before each migration, in `db-backups/`.
+    pwsh -File scripts/deploy_server.ps1
+
+It backs up the database, updates the server and the admin program, and records the commit. The
+database is copied before each migration too, in `db-backups/`.
 
 ## Development
 
@@ -211,8 +225,9 @@ Run these from this folder (`server/`):
     uv run pyright
 
 The tests that create audio files need `ffmpeg`. If it is not on `PATH`, they use the one in the
-repository's `vendor/ffmpeg/bin` (fetch it with `pwsh -File scripts/fetch_ffmpeg.ps1` from the
-repository root), or the file named by `MTEE_REMOTE_FFMPEG`.
+repository's `vendor/ffmpeg/bin` (fetch it with `pwsh -File scripts/fetch_ffmpeg.ps1`, from the MTEE
+checkout: that script is in the MTEE repository, not in this one), or the file named by
+`MTEE_REMOTE_FFMPEG`.
 
 To start a server by hand:
 

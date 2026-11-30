@@ -55,6 +55,22 @@ Docker is needed only to run the server (see [server/README.md](server/README.md
 installs `mtee` from GitHub at a pinned commit (`MTEE_REF` in `server/Dockerfile`), not from the
 checkout next to this repository.
 
+## Deploy
+
+The repository is private, so the home server cannot download it. The server is updated from this
+PC, with a local archive of one commit:
+
+    pwsh -File scripts/deploy_server.ps1              # the commit HEAD (a clean working tree)
+    pwsh -File scripts/deploy_server.ps1 -DryRun      # print the remote commands, send nothing
+
+The script refuses a working tree with uncommitted changes unless `-Ref <commit>` is given. It
+copies `git archive` of the commit to the server, backs up the database inside the container
+(`-SkipBackup` to skip), reinstalls the admin program (`-SkipAdmin` to skip), runs
+`mtee-remote-admin --update-from`, which rebuilds and restarts the server and waits for `/health`,
+and records the commit in the admin program's `admin.json`. It stops at the first failing step and
+names it. The host defaults to `tofik@192.168.1.29` (`-Host` to change it). The first install is
+in [server/README.md](server/README.md).
+
 ## Licences
 
 - The plugin in `plugins/remote/` and its tests in `tests/` are under the GNU General Public

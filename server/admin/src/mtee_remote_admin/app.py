@@ -59,7 +59,7 @@ from .screens import (
     check_password,
     show,
 )
-from .updater import UpdateError, update
+from .updater import PrivateSourceError, UpdateError, update
 
 GIB = 1024**3
 HEALTH_WAIT_S = 90
@@ -507,6 +507,9 @@ class AdminApp(App[None]):
             self._on_interface(self.say, f"{label}…")
         try:
             result = task()
+        except PrivateSourceError as error:
+            self._on_interface(self.say, str(error))
+            return
         except (ComposeError, UpdateError, OSError) as error:
             self._on_interface(self.say, f"{label} failed: {error}")
             return

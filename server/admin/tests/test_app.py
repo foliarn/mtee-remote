@@ -20,6 +20,7 @@ from mtee_remote_admin.compose import Compose
 from mtee_remote_admin.envfile import EnvFile
 from mtee_remote_admin.paths import Layout
 from mtee_remote_admin.screens import ConfirmScreen, EditScreen, PasswordScreen, TextScreen
+from mtee_remote_admin.updater import PRIVATE_SOURCE_MESSAGE, PrivateSourceError
 
 GIB = 1024**3
 
@@ -809,3 +810,28 @@ async def test_zero_days_shows_auto_empty_off(where: Layout, tmp_path: Path) -> 
         await app.workers.wait_for_complete()
         await pilot.pause()
         assert text_of(app, "#trash-line").endswith("auto-empty off")
+
+
+async def test_u_says_to_update_from_the_pc_when_the_source_is_private(
+    where: Layout, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configured(where, tmp_path)
+
+    def refused(where_: Layout, origin: object) -> None:
+        raise PrivateSourceError(PRIVATE_SOURCE_MESSAGE)
+
+    monkeypatch.setattr(app_module, "update", refused)
+    docker = FakeDocker()
+    app = AdminApp(where, cast(Compose, docker))
+    async with app.run_test(size=(140, 45)) as pilot:
+        await app.workers.wait_for_complete()
+        await pilot.press("u")
+        await pilot.pause()
+        assert isinstance(app.screen, ConfirmScreen)
+        app.screen.query_one("#yes", Button).press()
+        await app.workers.wait_for_complete()
+        await pilot.pause()
+        assert text_of(app, "#message") == (
+            "This server is updated from your PC: run scripts/deploy_server.ps1 there."
+        )
+        assert not any("build" in call or "up" in call for call in docker.calls)
