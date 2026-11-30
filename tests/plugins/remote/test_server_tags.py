@@ -12,9 +12,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mtee.plugins.remote.sources import (  # pyright: ignore[reportMissingImports]
-    ServerTrackError,
-)
 from tests.plugins.remote.conftest import RemoteServer
 from tests.plugins.remote.devices import (
     Computer,
@@ -23,6 +20,10 @@ from tests.plugins.remote.devices import (
     source_files,
 )
 from tests.plugins.remote.test_open_seekable import _item_id, _tracks
+
+from mtee.plugins.remote.sources import (  # pyright: ignore[reportMissingImports]
+    ServerTrackError,
+)
 
 
 @pytest.fixture(scope="module")

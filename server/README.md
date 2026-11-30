@@ -1,6 +1,6 @@
 # MTEE Remote
 
-MTEE Remote is the optional, self-hosted server for [MTEE](../README.md). It keeps a copy of
+MTEE Remote is the optional, self-hosted server for [MTEE](https://github.com/foliarn/mtee). It keeps a copy of
 each user's music library and change journal, and lets several MTEE desktops (and later a phone
 app) sync with it. MTEE works without it.
 
@@ -40,7 +40,7 @@ devices, the libraries and the streaming settings, read the logs, and update the
 
 1. Clone the repository on the server and go to the server folder:
 
-       cd MTEE/server
+       cd mtee-remote/server
 
 2. Copy the example settings and fill them in:
 

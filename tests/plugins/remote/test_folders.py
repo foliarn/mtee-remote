@@ -12,6 +12,10 @@ from types import SimpleNamespace
 from typing import cast
 
 import pytest
+from tests.plugins.remote.conftest import PLUGIN_DIR
+
+from mtee.persistence.database import Database, discover_migrations
+from mtee.plugins.api import PluginContext
 from mtee.plugins.remote.folders import (  # pyright: ignore[reportMissingImports]
     LocalFolder,
     checked_local_subpath,
@@ -22,10 +26,6 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     FolderMapping,
     RemoteStore,
 )
-from tests.plugins.remote.conftest import PLUGIN_DIR
-
-from mtee.persistence.database import Database, discover_migrations
-from mtee.plugins.api import PluginContext
 
 NAMES = {"root-1": "music"}
 

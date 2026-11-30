@@ -10,8 +10,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
-from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.store import FolderMapping  # pyright: ignore[reportMissingImports]
 from PySide6.QtCore import QObject, QUrl
 from PySide6.QtQml import QQmlComponent
 from tests.helpers.ui_plugin import (
@@ -29,6 +27,8 @@ from tests.plugins.remote.conftest import PLUGIN_DIR
 from tests.plugins.remote.helpers import press
 
 from mtee.app import _shutdown
+from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.store import FolderMapping  # pyright: ignore[reportMissingImports]
 
 UI_DIR = PLUGIN_DIR / "remote" / "ui"
 ACTIVITY = "activity-remote.remote"

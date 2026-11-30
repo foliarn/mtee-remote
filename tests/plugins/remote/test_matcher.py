@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import pytest
+
 from mtee.plugins.remote.matcher import (  # pyright: ignore[reportMissingImports]
     DUPLICATE,
     UNREADABLE,

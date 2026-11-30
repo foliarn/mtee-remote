@@ -159,7 +159,7 @@ wheels = [
 [[package]]
 name = "mtee"
 version = "0.3.0"
-source = { editable = "../" }
+source = { editable = "../../MTEE" }
 dependencies = [
     { name = "mutagen" },
     { name = "numpy" },
@@ -221,7 +221,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "argon2-cffi" },
-    { name = "mtee", editable = "../" },
+    { name = "mtee", editable = "../../MTEE" },
     { name = "mutagen", specifier = ">=1.47" },
     { name = "starlette" },
     { name = "uvicorn" },

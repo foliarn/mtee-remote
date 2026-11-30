@@ -14,6 +14,20 @@ from typing import Any, cast
 
 import mutagen.flac
 import pytest
+from tests.plugins.remote.conftest import RemoteServer
+from tests.plugins.remote.helpers import (
+    FakeLibrary,
+    ThreadJobs,
+    copy_of,
+    fake_job,
+    make_context,
+    make_sine,
+    publish,
+    signed_in,
+    track,
+)
+
+from mtee.plugins.api import PluginContext
 from mtee.plugins.remote.connection import (  # pyright: ignore[reportMissingImports]
     ConnectionManager,
 )
@@ -40,20 +54,6 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.ui.first_match_backend import (  # pyright: ignore[reportMissingImports]
     FirstMatchBackend,
 )
-from tests.plugins.remote.conftest import RemoteServer
-from tests.plugins.remote.helpers import (
-    FakeLibrary,
-    ThreadJobs,
-    copy_of,
-    fake_job,
-    make_context,
-    make_sine,
-    publish,
-    signed_in,
-    track,
-)
-
-from mtee.plugins.api import PluginContext
 
 MakeUser = Callable[[], tuple[str, str]]
 EXPECTED = {"matched": 1, "tags_differ": 1, "to_upload": 1, "server_only": 1, "not_matched": 2}

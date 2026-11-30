@@ -12,6 +12,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pytestqt.qtbot import QtBot
+from tests.plugins.remote.conftest import RemoteServer
+from tests.plugins.remote.helpers import (
+    FakeLibrary,
+    copy_of,
+    make_context,
+    make_sine,
+    new_root,
+    signed_in,
+    track,
+)
+
+from mtee.plugins.api import PluginContext, Tone
 from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
     BOTH,
@@ -30,19 +43,6 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     FolderMapping,
     RemoteStore,
 )
-from pytestqt.qtbot import QtBot
-from tests.plugins.remote.conftest import RemoteServer
-from tests.plugins.remote.helpers import (
-    FakeLibrary,
-    copy_of,
-    make_context,
-    make_sine,
-    new_root,
-    signed_in,
-    track,
-)
-
-from mtee.plugins.api import PluginContext, Tone
 
 WAIT_MS = 60_000
 

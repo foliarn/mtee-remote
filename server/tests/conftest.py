@@ -19,6 +19,13 @@ from mtee_remote.ids import new_id
 from mtee_remote.security import hash_token, new_token
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+# The vendored ffmpeg: this repository's vendor/ folder, or the one of the MTEE checkout
+# next to it when this repository has none.
+VENDOR_ROOT = (
+    REPO_ROOT / "vendor"
+    if (REPO_ROOT / "vendor").is_dir()
+    else REPO_ROOT.parent / "MTEE" / "vendor"
+)
 
 MakeUser = Callable[..., dict[str, Any]]
 MakeDevice = Callable[..., dict[str, Any]]
@@ -27,7 +34,7 @@ MakeDevice = Callable[..., dict[str, Any]]
 @pytest.fixture(scope="session", autouse=True)
 def _ffmpeg_from_vendor() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
     """Use the repository's pinned ffmpeg when none is installed."""
-    vendored = REPO_ROOT / "vendor" / "ffmpeg" / "bin" / "ffmpeg.exe"
+    vendored = VENDOR_ROOT / "ffmpeg" / "bin" / "ffmpeg.exe"
     if (
         shutil.which("ffmpeg") is None
         and not os.environ.get("MTEE_REMOTE_FFMPEG")
@@ -43,7 +50,7 @@ def _ffmpeg_from_vendor() -> Iterator[None]:  # pyright: ignore[reportUnusedFunc
 @pytest.fixture(scope="session", autouse=True)
 def _ffprobe_from_vendor() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
     """Use the repository's pinned ffprobe when none is installed."""
-    vendored = REPO_ROOT / "vendor" / "ffmpeg" / "bin" / "ffprobe.exe"
+    vendored = VENDOR_ROOT / "ffmpeg" / "bin" / "ffprobe.exe"
     if (
         shutil.which("ffprobe") is None
         and not os.environ.get("MTEE_REMOTE_FFPROBE")

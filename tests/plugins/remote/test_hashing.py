@@ -15,12 +15,6 @@ from typing import cast
 
 import mutagen.flac
 import pytest
-from mtee.plugins.remote import hashing  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.hashing import (  # pyright: ignore[reportMissingImports]
-    audio_hash,
-    file_sha256,
-    hash_tracks,
-)
 from tests.plugins.remote.conftest import RemoteServer
 from tests.plugins.remote.helpers import (
     FakeJob,
@@ -35,6 +29,12 @@ from tests.plugins.remote.helpers import (
 )
 
 from mtee.plugins.api import JobContext
+from mtee.plugins.remote import hashing  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.hashing import (  # pyright: ignore[reportMissingImports]
+    audio_hash,
+    file_sha256,
+    hash_tracks,
+)
 
 
 def tagged_copy(source: Path, destination: Path, title: str) -> Path:

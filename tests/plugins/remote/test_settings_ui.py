@@ -15,20 +15,6 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
-from mtee.plugins.remote import create  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
-    BOTH,
-    DOWNLOAD_ONLY,
-    sync_direction,
-)
-from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.ui import (  # pyright: ignore[reportMissingImports]
-    settings_backend,
-)
-from mtee.plugins.remote.ui.settings_backend import (  # pyright: ignore[reportMissingImports]
-    device_rows,
-    last_seen_text,
-)
 from PySide6.QtCore import QObject
 from tests.helpers.ui_plugin import (
     click,
@@ -48,6 +34,20 @@ from tests.plugins.remote.records_helpers import make_sync_context, new_device_i
 
 from mtee.app import _shutdown
 from mtee.plugins.api import SettingsPage, StatusItem  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote import create  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
+    BOTH,
+    DOWNLOAD_ONLY,
+    sync_direction,
+)
+from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.ui import (  # pyright: ignore[reportMissingImports]
+    settings_backend,
+)
+from mtee.plugins.remote.ui.settings_backend import (  # pyright: ignore[reportMissingImports]
+    device_rows,
+    last_seen_text,
+)
 
 PLUGIN_ID = "remote"
 

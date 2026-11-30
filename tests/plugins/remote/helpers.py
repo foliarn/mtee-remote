@@ -24,9 +24,7 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
-from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.manifest import MANIFEST  # pyright: ignore[reportMissingImports]
-from tests.plugins.remote.conftest import PLUGIN_DIR, ROOT, RemoteServer
+from tests.plugins.remote.conftest import PINNED_FFMPEG, PLUGIN_DIR, RemoteServer
 
 from mtee.domain.recycling import RecycleOutcome
 from mtee.persistence.database import Database, discover_migrations
@@ -34,9 +32,10 @@ from mtee.persistence.settings_repository import SettingsRepository
 from mtee.persistence.source_track_repository import SourceTrackRepository
 from mtee.plugins.api import JobContext, JobId, LibraryRoot, LibraryTrack, PluginContext
 from mtee.plugins.context import PluginHost
+from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.manifest import MANIFEST  # pyright: ignore[reportMissingImports]
 from mtee.services.jobs import JobService
 
-PINNED_FFMPEG = ROOT / "vendor" / "ffmpeg" / "bin" / "ffmpeg.exe"
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PUBLISH_TIMEOUT_S = 120.0
 

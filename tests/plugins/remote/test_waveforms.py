@@ -12,6 +12,19 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.plugins.remote.helpers import FakeLibrary
+from tests.plugins.remote.records_helpers import make_sync_context, new_device_id
+from tests.plugins.remote.test_records_sync import (
+    Pair,
+    fetch,
+    item_of,
+    share_one_track,
+)
+from tests.plugins.remote.test_records_sync import pair as pair
+from tests.plugins.remote.test_records_sync import sources as sources
+
+from mtee.domain.waveform import WaveformPoints
+from mtee.plugins.api import TrackAnalysisData, TrackWaveform
 from mtee.plugins.remote import (  # pyright: ignore[reportMissingImports]
     waveforms as waveforms_module,
 )
@@ -26,19 +39,6 @@ from mtee.plugins.remote.waveforms import (  # pyright: ignore[reportMissingImpo
     layer_of_waveform,
     waveform_of_layer,
 )
-from tests.plugins.remote.helpers import FakeLibrary
-from tests.plugins.remote.records_helpers import make_sync_context, new_device_id
-from tests.plugins.remote.test_records_sync import (
-    Pair,
-    fetch,
-    item_of,
-    share_one_track,
-)
-from tests.plugins.remote.test_records_sync import pair as pair
-from tests.plugins.remote.test_records_sync import sources as sources
-
-from mtee.domain.waveform import WaveformPoints
-from mtee.plugins.api import TrackAnalysisData, TrackWaveform
 
 DURATION_US = 2_000_000
 

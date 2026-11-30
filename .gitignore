@@ -1,0 +1,45 @@
+# Python and tools
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.coverage
+htmlcov/
+
+# Distributions and downloaded native dependencies
+build/
+dist/
+vendor/
+
+# Personal data, corpora and local results
+.local/
+.data/
+data/
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.sqlite3-wal
+*.sqlite3-shm
+*.log
+
+# Private configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# System
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Assistant and agent tooling
+.agents/
+.claude/
+.codex/

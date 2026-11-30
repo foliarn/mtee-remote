@@ -14,6 +14,13 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
+from pytestqt.qtbot import QtBot
+from tests.plugins.remote.conftest import RemoteServer, free_port
+
+from mtee.persistence.database import Database
+from mtee.persistence.settings_repository import SettingsRepository
+from mtee.plugins.api import PluginContext, Tone
+from mtee.plugins.context import PluginHost
 from mtee.plugins.remote import tokens  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.connection import (  # pyright: ignore[reportMissingImports]
@@ -22,13 +29,6 @@ from mtee.plugins.remote.connection import (  # pyright: ignore[reportMissingImp
     ConnectionManager,
 )
 from mtee.plugins.remote.manifest import MANIFEST  # pyright: ignore[reportMissingImports]
-from pytestqt.qtbot import QtBot
-from tests.plugins.remote.conftest import RemoteServer, free_port
-
-from mtee.persistence.database import Database
-from mtee.persistence.settings_repository import SettingsRepository
-from mtee.plugins.api import PluginContext, Tone
-from mtee.plugins.context import PluginHost
 from mtee.services.jobs import JobService
 
 WAIT_MS = 30_000

@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+
 from mtee.plugins.remote import tokens  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.tokens import TokenError  # pyright: ignore[reportMissingImports]
 

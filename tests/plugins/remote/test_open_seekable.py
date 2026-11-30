@@ -11,14 +11,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
-import mtee.plugins.remote.sources as sources_module  # pyright: ignore[reportMissingImports]
 import pytest
-from mtee.plugins.remote.sources import (  # pyright: ignore[reportMissingImports]
-    PREPARING_TEXT,
-    ServerTrackError,
-    ServerTracks,
-    set_stream_level,
-)
 from tests.plugins.remote.conftest import RemoteServer
 from tests.plugins.remote.devices import (
     Computer,
@@ -29,6 +22,14 @@ from tests.plugins.remote.devices import (
 )
 from tests.plugins.remote.helpers import upload_file
 from tests.plugins.remote.stream_helpers import StaticLink
+
+import mtee.plugins.remote.sources as sources_module  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.sources import (  # pyright: ignore[reportMissingImports]
+    PREPARING_TEXT,
+    ServerTrackError,
+    ServerTracks,
+    set_stream_level,
+)
 
 
 @pytest.fixture(scope="module")

@@ -10,6 +10,19 @@ import dataclasses
 from pathlib import Path
 from typing import cast
 
+from PySide6.QtCore import QObject, QPointF
+from PySide6.QtQuick import QQuickItem, QQuickWindow
+from tests.helpers.ui_plugin import (
+    click,
+    plugin_ui_of,
+    settle,
+    start_app,
+    window_of,
+    workspace_of,
+)
+from tests.plugins.remote.conftest import PLUGIN_DIR
+
+from mtee.app import _shutdown
 from mtee.plugins.remote.first_match import MatchReport  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.matcher import (  # pyright: ignore[reportMissingImports]
     DUPLICATE,
@@ -24,19 +37,6 @@ from mtee.plugins.remote.ui.first_match_backend import (  # pyright: ignore[repo
     FirstMatchBackend,
     group_rows,
 )
-from PySide6.QtCore import QObject, QPointF
-from PySide6.QtQuick import QQuickItem, QQuickWindow
-from tests.helpers.ui_plugin import (
-    click,
-    plugin_ui_of,
-    settle,
-    start_app,
-    window_of,
-    workspace_of,
-)
-from tests.plugins.remote.conftest import PLUGIN_DIR
-
-from mtee.app import _shutdown
 
 DIALOG_KEY = "remote.first_match"
 

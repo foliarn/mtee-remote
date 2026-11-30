@@ -13,6 +13,16 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
+from tests.plugins.remote.conftest import RemoteServer
+from tests.plugins.remote.devices import MakeUser
+from tests.plugins.remote.helpers import FakeLibrary, fake_job, signed_in
+from tests.plugins.remote.records_helpers import (
+    SyncDevice,
+    make_sync_context,
+    new_device_id,
+)
+
+from mtee.plugins.api import PluginContext, ProfileSection
 from mtee.plugins.remote import create  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.account import (  # pyright: ignore[reportMissingImports]
     AVATAR_SETTING,
@@ -25,16 +35,6 @@ from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMis
 from mtee.plugins.remote.fetch import fetch_once  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.store import RemoteStore  # pyright: ignore[reportMissingImports]
-from tests.plugins.remote.conftest import RemoteServer
-from tests.plugins.remote.devices import MakeUser
-from tests.plugins.remote.helpers import FakeLibrary, fake_job, signed_in
-from tests.plugins.remote.records_helpers import (
-    SyncDevice,
-    make_sync_context,
-    new_device_id,
-)
-
-from mtee.plugins.api import PluginContext, ProfileSection
 
 PNG_A = b"\x89PNG\r\n\x1a\n" + b"picture-of-a"
 PNG_B = b"\x89PNG\r\n\x1a\n" + b"picture-of-b"

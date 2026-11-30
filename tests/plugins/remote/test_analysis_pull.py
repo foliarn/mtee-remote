@@ -16,6 +16,14 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
+from tests.plugins.remote.helpers import FakeLibrary, fake_job, make_context
+
+from mtee.domain.jobs import JobCancelledError  # pyright: ignore[reportMissingImports]
+from mtee.plugins.api import (  # pyright: ignore[reportMissingImports]
+    TrackAnalysisData,
+    TrackData,
+    TrackLoudnessData,
+)
 from mtee.plugins.remote.analysis import (  # pyright: ignore[reportMissingImports]
     ANALYSE_ACTION,
     ANALYSE_LABEL,
@@ -46,14 +54,6 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     ServerRow,
     insert_link,
     upsert_server_item,
-)
-from tests.plugins.remote.helpers import FakeLibrary, fake_job, make_context
-
-from mtee.domain.jobs import JobCancelledError  # pyright: ignore[reportMissingImports]
-from mtee.plugins.api import (  # pyright: ignore[reportMissingImports]
-    TrackAnalysisData,
-    TrackData,
-    TrackLoudnessData,
 )
 
 ANALYSIS = {

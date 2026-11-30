@@ -13,8 +13,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-import mtee.plugins.remote.ui.sync_page_backend as page_module  # pyright: ignore[reportMissingImports]
 import pytest
+from PySide6.QtCore import QObject, Signal
+from tests.plugins.remote.helpers import FakeLibrary, make_context, track
+from tests.plugins.remote.test_activity import FakeEngine
+
+import mtee.plugins.remote.ui.sync_page_backend as page_module  # pyright: ignore[reportMissingImports]
+from mtee.plugins.api import PluginContext, TabRequest
 from mtee.plugins.remote.activity import (  # pyright: ignore[reportMissingImports]
     CHANGES_ID,
     CONFLICTS_ID,
@@ -56,11 +61,6 @@ from mtee.plugins.remote.ui.sync_page_backend import (  # pyright: ignore[report
 from mtee.plugins.remote.ui.sync_setup_backend import (  # pyright: ignore[reportMissingImports]
     SETUP_DIALOG_ID,
 )
-from PySide6.QtCore import QObject, Signal
-from tests.plugins.remote.helpers import FakeLibrary, make_context, track
-from tests.plugins.remote.test_activity import FakeEngine
-
-from mtee.plugins.api import PluginContext, TabRequest
 
 NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
 

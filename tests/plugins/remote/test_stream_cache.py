@@ -13,8 +13,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import mtee.plugins.remote.cache as cache_module  # pyright: ignore[reportMissingImports]
 import pytest
+
+import mtee.plugins.remote.cache as cache_module  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.cache import (  # pyright: ignore[reportMissingImports]
     INCOMING_DIR,
     StreamCache,

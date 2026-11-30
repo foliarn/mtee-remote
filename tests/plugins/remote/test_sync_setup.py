@@ -11,6 +11,19 @@ from typing import Any, cast
 from unittest.mock import MagicMock
 
 import pytest
+from PySide6.QtCore import QObject
+from tests.helpers.ui_plugin import (
+    plugin_ui_of,
+    settle,
+    start_app,
+    window_of,
+    workspace_of,
+)
+from tests.plugins.remote.conftest import PLUGIN_DIR
+from tests.plugins.remote.test_suggest import add_server_rows, library_of
+
+from mtee.app import _shutdown
+from mtee.plugins.api import PluginContext
 from mtee.plugins.remote.catalog import ROOTS_KEY  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
     DOWNLOAD_ONLY,
@@ -28,19 +41,6 @@ from mtee.plugins.remote.ui.sync_setup_backend import (  # pyright: ignore[repor
     SETUP_DIALOG_ID,
     SyncSetupBackend,
 )
-from PySide6.QtCore import QObject
-from tests.helpers.ui_plugin import (
-    plugin_ui_of,
-    settle,
-    start_app,
-    window_of,
-    workspace_of,
-)
-from tests.plugins.remote.conftest import PLUGIN_DIR
-from tests.plugins.remote.test_suggest import add_server_rows, library_of
-
-from mtee.app import _shutdown
-from mtee.plugins.api import PluginContext
 
 TRACKS = [f"Rock/A/{number}.flac" for number in range(1, 13)]
 DIALOG_KEY = f"remote.{SETUP_DIALOG_ID}"

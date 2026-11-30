@@ -15,6 +15,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.plugins.remote.helpers import pinned_ffmpeg
+
+from mtee.plugins.api import PluginContext
 from mtee.plugins.remote.cache import (  # pyright: ignore[reportMissingImports]
     ext_of,
     open_cache,
@@ -22,9 +25,6 @@ from mtee.plugins.remote.cache import (  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.client import RemoteClient  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.sources import server_item_row  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.store import RemoteStore  # pyright: ignore[reportMissingImports]
-from tests.plugins.remote.helpers import pinned_ffmpeg
-
-from mtee.plugins.api import PluginContext
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 

@@ -38,6 +38,10 @@ import mtee.plugins
 ROOT = Path(__file__).resolve().parents[3]
 SERVER_DIR = ROOT / "server"
 PLUGIN_DIR = ROOT / "plugins"
+# The pinned vendored runtime (ffmpeg, ffprobe). This repository has no vendor/ folder of
+# its own: the one of the MTEE checkout next to it is used (the same runtime, not copied).
+VENDOR = ROOT / "vendor" if (ROOT / "vendor").is_dir() else ROOT.parent / "MTEE" / "vendor"
+PINNED_FFMPEG = VENDOR / "ffmpeg" / "bin" / "ffmpeg.exe"
 ADMIN = "admin"
 START_TIMEOUT_S = 60.0
 STOP_TIMEOUT_S = 10.0
@@ -514,9 +518,8 @@ def remote_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[RemoteSe
     }
     # The server computes the audio hash with the same ffmpeg as the plugin (plan 126.2): the
     # pinned runtime of the repository, unless the environment names another one.
-    pinned_ffmpeg = ROOT / "vendor" / "ffmpeg" / "bin" / "ffmpeg.exe"
-    if "MTEE_REMOTE_FFMPEG" not in os.environ and pinned_ffmpeg.is_file():
-        env["MTEE_REMOTE_FFMPEG"] = str(pinned_ffmpeg)
+    if "MTEE_REMOTE_FFMPEG" not in os.environ and PINNED_FFMPEG.is_file():
+        env["MTEE_REMOTE_FFMPEG"] = str(PINNED_FFMPEG)
     executable = sync_server(uv)
     create_admin(executable, env)
 

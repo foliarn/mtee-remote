@@ -41,7 +41,9 @@ include = ["src/mtee_remote/**/*.py", "src/mtee_remote/**/*.sql", "src/mtee_remo
 override-dependencies = ["pyside6-essentials ; sys_platform == 'never'"]
 
 [tool.uv.sources]
-mtee = { path = "..", editable = true }
+# Development: the MTEE checkout next to the mtee-remote repository. The Docker image installs
+# mtee from GitHub at a pinned commit instead (server/Dockerfile, MTEE_REF).
+mtee = { path = "../../MTEE", editable = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

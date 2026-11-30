@@ -18,8 +18,37 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
-import mtee.plugins.remote.conflicts as conflicts_module  # pyright: ignore[reportMissingImports]
 import pytest
+from mutagen.flac import FLAC
+from tests.helpers.ui_plugin import (
+    find_items,
+    plugin_ui_of,
+    settle,
+    start_app,
+    window_of,
+    workspace_of,
+)
+from tests.plugins.remote.conftest import PLUGIN_DIR, RemoteServer
+from tests.plugins.remote.devices import (
+    Computer,
+    MakeUser,
+    open_computer,
+    source_files,
+    wait_hashed,
+)
+from tests.plugins.remote.helpers import (
+    ThreadJobs,
+    fake_job,
+    pinned_ffmpeg,
+    press,
+    sha256_of,
+    upload_file,
+)
+
+import mtee.plugins.remote.conflicts as conflicts_module  # pyright: ignore[reportMissingImports]
+from mtee.app import _shutdown
+from mtee.persistence.database import Database
+from mtee.plugins.api import PluginContext
 from mtee.plugins.remote.client import ApiError  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.conflicts import (  # pyright: ignore[reportMissingImports]
     KEEP_BOTH,
@@ -51,35 +80,6 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     CONFLICT_DECIDE_LATER,
     insert_conflict,
 )
-from mutagen.flac import FLAC
-from tests.helpers.ui_plugin import (
-    find_items,
-    plugin_ui_of,
-    settle,
-    start_app,
-    window_of,
-    workspace_of,
-)
-from tests.plugins.remote.conftest import PLUGIN_DIR, RemoteServer
-from tests.plugins.remote.devices import (
-    Computer,
-    MakeUser,
-    open_computer,
-    source_files,
-    wait_hashed,
-)
-from tests.plugins.remote.helpers import (
-    ThreadJobs,
-    fake_job,
-    pinned_ffmpeg,
-    press,
-    sha256_of,
-    upload_file,
-)
-
-from mtee.app import _shutdown
-from mtee.persistence.database import Database
-from mtee.plugins.api import PluginContext
 from mtee.services.app_paths import resolve_app_paths
 
 DEVICE = "Test device"

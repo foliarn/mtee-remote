@@ -11,8 +11,19 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, cast
 
-import mtee.plugins.remote.activity as activity_module  # pyright: ignore[reportMissingImports]
 import pytest
+from PySide6.QtCore import QObject, Signal
+from tests.plugins.remote.helpers import FakeLibrary, make_context, track
+from tests.plugins.remote.test_suggest import TRACKS, add_server_rows, library_of
+
+import mtee.plugins.remote.activity as activity_module  # pyright: ignore[reportMissingImports]
+from mtee.plugins.api import (
+    PaneAction,
+    PluginActivity,
+    PluginContext,
+    SidebarSection,
+    TabRequest,
+)
 from mtee.plugins.remote.activity import (  # pyright: ignore[reportMissingImports]  # pyright: ignore[reportMissingImports]
     BACKUPS_ID,
     CHANGES_ID,
@@ -47,17 +58,6 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     enqueue,
     insert_conflict,
     write_log,
-)
-from PySide6.QtCore import QObject, Signal
-from tests.plugins.remote.helpers import FakeLibrary, make_context, track
-from tests.plugins.remote.test_suggest import TRACKS, add_server_rows, library_of
-
-from mtee.plugins.api import (
-    PaneAction,
-    PluginActivity,
-    PluginContext,
-    SidebarSection,
-    TabRequest,
 )
 
 

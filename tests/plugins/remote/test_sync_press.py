@@ -15,19 +15,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from mtee.plugins.remote.client import (  # pyright: ignore[reportMissingImports]
-    ApiError,
-    RemoteClient,
-)
-from mtee.plugins.remote.engine import (  # pyright: ignore[reportMissingImports]
-    SyncEngine,
-    set_idle_delay,
-)
-from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
-    FolderMapping,
-    RemoteStore,
-)
 from pytestqt.qtbot import QtBot
 from tests.plugins.remote.conftest import RemoteServer
 from tests.plugins.remote.helpers import (
@@ -41,6 +28,19 @@ from tests.plugins.remote.helpers import (
 )
 
 from mtee.plugins.api import PluginContext  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.client import (  # pyright: ignore[reportMissingImports]
+    ApiError,
+    RemoteClient,
+)
+from mtee.plugins.remote.engine import (  # pyright: ignore[reportMissingImports]
+    SyncEngine,
+    set_idle_delay,
+)
+from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
+    FolderMapping,
+    RemoteStore,
+)
 
 WAIT_MS = 120_000
 IDLE_S = 120

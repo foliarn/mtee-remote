@@ -10,7 +10,6 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, cast
 
-from mtee.plugins.remote.cache import open_cache  # pyright: ignore[reportMissingImports]
 from tests.helpers.ui_plugin import (
     click,
     find_item,
@@ -26,6 +25,7 @@ from tests.plugins.remote.conftest import PLUGIN_DIR
 from tests.plugins.remote.helpers import press
 
 from mtee.app import _shutdown
+from mtee.plugins.remote.cache import open_cache  # pyright: ignore[reportMissingImports]
 
 PLAYBACK = "plugin:remote.playback"
 

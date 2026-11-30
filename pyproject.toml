@@ -1,0 +1,71 @@
+[project]
+name = "mtee-remote-plugin"
+version = "0.1.0"
+description = "MTEE Remote desktop plugin: tests and development environment (the plugin is loaded from plugins/)"
+requires-python = ">=3.12,<3.13"
+license = "GPL-3.0-or-later"
+# The plugin is not a package to build: MTEE loads it from its plugins folder (--plugin-dir).
+dependencies = [
+    # The core of MTEE, from the checkout next to this repository (see [tool.uv.sources]).
+    "mtee",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.sources]
+# Development: the MTEE checkout next to this repository, editable. The server's Docker image
+# does not use this file; it installs mtee from GitHub at a pinned commit (server/Dockerfile).
+mtee = { path = "../MTEE", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-qt>=4.4",
+    "ruff>=0.6",
+    "pyright>=1.1.380",
+    "pytest-xdist>=3.8.0",
+    "pytest-timeout>=2.4.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The tests import the helpers as ``tests.helpers`` and ``tests.plugins``.
+pythonpath = ["."]
+# Default run: parallel and without the `slow` tests (wall-clock speed guards). `uv run pytest -m ""`
+# runs every test; `-n 0` runs in one process for debugging. A test still running after 2 minutes
+# is stopped with the stack of every thread, instead of hanging the run.
+addopts = "-q -n 8 --dist worksteal -m \"not slow\""
+timeout = 120
+timeout_method = "thread"
+qt_api = "pyside6"
+markers = [
+    "native_audio: requires the pinned Windows libmpv runtime; missing runtime is a failure, not a skip",
+    "windows_file_ops: requires native Windows file operation semantics",
+    "slow: wall-clock speed guard (seconds per test); off by default, run with -m slow or -m ''",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["plugins", "tests"]
+# Local agent worktrees and tool state, never part of the project.
+extend-exclude = [".claude", ".codex", ".agents"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "N", "UP", "B", "SIM", "RUF"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+
+[tool.pyright]
+include = ["plugins", "tests"]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+reportMissingTypeStubs = false
+venvPath = "."
+venv = ".venv"
+
+[tool.ruff.lint.isort]
+# mtee is the MTEE checkout next to this repository, not a folder of this one.
+known-first-party = ["mtee"]

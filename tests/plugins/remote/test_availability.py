@@ -12,6 +12,17 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from tests.plugins.remote.conftest import RemoteServer
+from tests.plugins.remote.devices import (
+    Computer,
+    MakeUser,
+    open_computer,
+    source_files,
+    wait_hashed,
+)
+from tests.plugins.remote.helpers import fake_job, sha256_of, upload_file
+
+from mtee.plugins.api import CellValue
 from mtee.plugins.remote.availability import (  # pyright: ignore[reportMissingImports]
     LOCAL,
     REMOTE,
@@ -25,17 +36,6 @@ from mtee.plugins.remote.first_match import (  # pyright: ignore[reportMissingIm
     build_match,
 )
 from mtee.plugins.remote.store import FolderMapping  # pyright: ignore[reportMissingImports]
-from tests.plugins.remote.conftest import RemoteServer
-from tests.plugins.remote.devices import (
-    Computer,
-    MakeUser,
-    open_computer,
-    source_files,
-    wait_hashed,
-)
-from tests.plugins.remote.helpers import fake_job, sha256_of, upload_file
-
-from mtee.plugins.api import CellValue
 
 
 @pytest.fixture(scope="module")

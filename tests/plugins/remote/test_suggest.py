@@ -8,6 +8,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from tests.plugins.remote.helpers import FakeLibrary, make_context, track
+
+from mtee.plugins.api import PluginContext
 from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     RemoteStore,
     ServerRow,
@@ -17,9 +20,6 @@ from mtee.plugins.remote.suggest import (  # pyright: ignore[reportMissingImport
     strong,
     suggest_mappings,
 )
-from tests.plugins.remote.helpers import FakeLibrary, make_context, track
-
-from mtee.plugins.api import PluginContext
 
 TRACKS = [f"Rock/A/{number}.flac" for number in range(1, 13)]
 

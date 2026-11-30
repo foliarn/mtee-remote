@@ -15,20 +15,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, cast
 
-import mtee.plugins.remote.sources as sources_module  # pyright: ignore[reportMissingImports]
 import pytest
-from mtee.plugins.remote.cache import open_cache  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.client import ApiError  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.fetch import fetch_once  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.sources import (  # pyright: ignore[reportMissingImports]
-    ServerTrackError,
-    ServerTracks,
-    set_stream_level,
-)
-from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
-    FolderMapping,
-    RemoteStore,
-)
 from tests.plugins.remote.conftest import RemoteServer
 from tests.plugins.remote.devices import (
     NO_ITEM,
@@ -48,7 +35,20 @@ from tests.plugins.remote.stream_helpers import (
     wait_for_copy,
 )
 
+import mtee.plugins.remote.sources as sources_module  # pyright: ignore[reportMissingImports]
 from mtee.domain.source_tracks import PlayableSource  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.cache import open_cache  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.client import ApiError  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.fetch import fetch_once  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.sources import (  # pyright: ignore[reportMissingImports]
+    ServerTrackError,
+    ServerTracks,
+    set_stream_level,
+)
+from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
+    FolderMapping,
+    RemoteStore,
+)
 from mtee.services.mpv_backend import MpvBackend
 
 

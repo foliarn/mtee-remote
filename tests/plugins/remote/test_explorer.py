@@ -12,6 +12,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.plugins.remote.helpers import FakeLibrary, make_context, track
+
+from mtee.plugins.api import (
+    LibraryTracks,
+    PluginContext,
+    SidebarSection,
+    TabHeader,
+    TabKind,
+    TabRequest,
+)
 from mtee.plugins.remote.activity import (  # pyright: ignore[reportMissingImports]
     ACTIVITY_ID,
 )
@@ -34,16 +44,6 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     ServerRow,
     insert_link,
     upsert_server_item,
-)
-from tests.plugins.remote.helpers import FakeLibrary, make_context, track
-
-from mtee.plugins.api import (
-    LibraryTracks,
-    PluginContext,
-    SidebarSection,
-    TabHeader,
-    TabKind,
-    TabRequest,
 )
 
 ROOT = "root-1"

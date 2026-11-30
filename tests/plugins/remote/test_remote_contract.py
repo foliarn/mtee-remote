@@ -1,6 +1,6 @@
 """The core contract tests (docs/plugins.md, Contract tests), run on the remote plugin.
 
-The functions are the ones of ``tests/plugins/test_contract.py`` that take a ``plugin``; they
+The functions are the ones of ``tests/plugins/contract_helpers.py`` that take a ``plugin``; they
 run here with the remote plugin folder. The migration checks skip: the plugin has no tables yet.
 """
 
@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from tests.plugins import test_contract as contract
-from tests.plugins.test_contract import ContractPlugin
+from tests.plugins import contract_helpers as contract
+from tests.plugins.contract_helpers import ContractPlugin
 
 PLUGIN_DIR = Path(__file__).resolve().parents[3] / "plugins"
 REMOTE = ContractPlugin("remote", PLUGIN_DIR)

@@ -13,6 +13,15 @@ from typing import Any
 from unittest.mock import MagicMock
 
 import pytest
+from PySide6.QtCore import QUrl
+from PySide6.QtQml import QQmlComponent
+from tests.helpers.ui_plugin import start_app, window_of
+from tests.plugins.remote.conftest import PLUGIN_DIR
+from tests.plugins.remote.helpers import FakeLibrary, fake_job, make_context
+from tests.plugins.remote.test_suggest import add_server_rows
+
+from mtee.app import _shutdown
+from mtee.plugins.api import PluginContext
 from mtee.plugins.remote import offload  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.offline import (  # pyright: ignore[reportMissingImports]
     map_root_to_folder,
@@ -30,15 +39,6 @@ from mtee.plugins.remote.ui.offline_folder_backend import (  # pyright: ignore[r
     OFFLINE_DIALOG_ID,
     OfflineFolderBackend,
 )
-from PySide6.QtCore import QUrl
-from PySide6.QtQml import QQmlComponent
-from tests.helpers.ui_plugin import start_app, window_of
-from tests.plugins.remote.conftest import PLUGIN_DIR
-from tests.plugins.remote.helpers import FakeLibrary, fake_job, make_context
-from tests.plugins.remote.test_suggest import add_server_rows
-
-from mtee.app import _shutdown
-from mtee.plugins.api import PluginContext
 
 UI_DIR = PLUGIN_DIR / "remote" / "ui"
 DOWNLOAD_LABEL = "Downloading from MTEE Remote"

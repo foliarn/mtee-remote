@@ -17,8 +17,6 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
 
-from mtee.plugins.remote.manifest import MANIFEST  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.store import RemoteStore  # pyright: ignore[reportMissingImports]
 from tests.plugins.remote.conftest import PLUGIN_DIR
 from tests.plugins.remote.helpers import FakeFiles, FakeLibrary, FakeTrackSources
 
@@ -32,6 +30,8 @@ from mtee.persistence.settings_repository import SettingsRepository
 from mtee.persistence.source_track_repository import SourceTrackRepository
 from mtee.plugins.api import PluginContext
 from mtee.plugins.context import PluginHost
+from mtee.plugins.remote.manifest import MANIFEST  # pyright: ignore[reportMissingImports]
+from mtee.plugins.remote.store import RemoteStore  # pyright: ignore[reportMissingImports]
 from mtee.services.jobs import JobService
 from mtee.services.playlist_service import PlaylistService
 

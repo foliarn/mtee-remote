@@ -5,14 +5,13 @@
 #   docker compose build
 #   docker compose up -d
 #
-# The build context is the repository root, one level up from this file, so the file
-# must stay in server/.
+# The build context is this folder (server/), where this file is; the Dockerfile is next to it.
 
 services:
   server:
     build:
-      context: ..
-      dockerfile: server/Dockerfile
+      context: .
+      dockerfile: Dockerfile
       args:
         UID: "${UID:-1000}"
         GID: "${GID:-1000}"
