@@ -101,7 +101,26 @@ class Compose:
         return self.call("up", "-d", "--force-recreate")
 
     def logs(self, lines: int = 200) -> str:
-        return self.call("logs", "--no-color", "--tail", str(lines), SERVICE, timeout=60)
+        return self.call(
+            "logs", "--no-color", "--no-log-prefix", "--tail", str(lines), SERVICE, timeout=60
+        )
+
+    def follow_logs(self, lines: int = 200) -> subprocess.Popen[str]:
+        """`logs -f`: the last lines, then each new line as text on the process's stdout."""
+        try:
+            return subprocess.Popen(
+                self.command(
+                    "logs", "-f", "--tail", str(lines), "--no-color", "--no-log-prefix", SERVICE
+                ),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+            )
+        except FileNotFoundError:
+            raise ComposeError("Docker is not installed on this machine.") from None
 
     def state(self) -> str:
         """The state of the server container ("running", "exited"...), or "absent"."""

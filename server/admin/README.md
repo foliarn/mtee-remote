@@ -42,20 +42,36 @@ The first run asks for the admin account, the music folder, the data folder, the
 address to listen on, and the admin password. It then builds the image, starts the server, creates
 the admin account and adopts the music folder as its library.
 
-The interface has these tabs:
+The left column lists the sections: status, libraries, users, devices, streaming, settings and
+logs. The arrow keys open a section as the highlight moves on it; Enter (or a click) opens it again
+and reads its data. The panels of the section fill the right side, and the hint line at the bottom
+lists the keys of the focused panel. Tab moves between the panels.
 
-- **Status**: the container, whether `/health` answers, the counts, hashing, and the libraries.
-- **Settings**: every value of `server.env`, checked before it is saved. A change asks to restart
-  the server (or to rebuild it, for the files owner `UID`/`GID`). A home-network address shows the
-  plain-HTTP warning.
-- **Users**: add, password (signs the devices out), quota, disable or enable, admin on or off,
-  delete (the music folder is kept). The last active administrator cannot be removed.
-- **Devices**: every device of every account; sign one out.
-- **Libraries**: adopt a folder of the music volume, scan the libraries again.
-- **Streaming**: transcodes at once, transcode cache, WAV as FLAC, lossless cap.
-- **Logs**: the last 200 lines of the container.
+The container state and `/health` are read every few seconds; the server's data is read on F5,
+when a section opens, and every minute. A read never overlaps another read of the same kind.
 
-Keys: `s` start, `x` stop, `r` restart, `u` update, `F5` read again, `q` quit.
+- **Status**: a dashboard: the container, whether `/health` answers, the counts, hashing, the disk
+  use of the music and data folders, and a live log of the container.
+- **Libraries**: the roots of every account. `a` adopts a folder of the music volume, `n` scans
+  every library again. Below them, the server trash: `Trash: N files · X GB · auto-empty after D
+  days`. `t` empties the trash for good after a confirmation (it cannot be undone). Enter on the
+  `Trash auto-empty (days)` row sets the days a trashed file is kept, from 0 (never) to 3650; the
+  server empties older entries once a day. The default is 30 days.
+- **Users**: `a` add (a name, then a password), `p` password (signs the devices out), `o` quota,
+  `d` disable or enable, `m` admin on or off, `del` delete (the music folder is kept). The last
+  active administrator cannot be removed.
+- **Devices**: every device of every account; `del` signs the selected one out.
+- **Streaming** and **Settings**: one row per value. Enter opens the value in a dialog, with its
+  help; a value that would be refused keeps the dialog open with the reason, and a home-network
+  address shows the plain-HTTP warning there too. The edited row shows the new value and a `•`
+  until you save: `ctrl+s` saves the pending edits (settings ask to restart, or to rebuild for the
+  files owner `UID`/`GID`); `esc` asks to discard them.
+- **Logs**: the live container log, full height. `f` pauses or follows it, `l` reads the last 200
+  lines again.
+
+Keys that act on a section (`a`, `p`, `o`, `d`, `m`, `del`, `n`, `t`, `f`, `l`, `ctrl+s`, `esc`) work only
+while the table of that section has the focus. Everywhere: `s` start, `x` stop, `r` restart, `u`
+update, `F5` read again, `q` quit.
 
 ## Where things are
 

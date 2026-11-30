@@ -1,0 +1,206 @@
+/* The look of mtee-remote-admin: the MTEE colours (theme `mtee` in app.py), panels with a title
+   in the border, the sections list on the left, the hint line at the bottom. */
+
+Screen {
+    background: $background;
+    color: $foreground;
+}
+
+/* -- the header line and the hint line ------------------------------------------------- */
+#head {
+    height: 1;
+    padding: 0 1;
+}
+
+#crumb {
+    width: auto;
+}
+
+#who {
+    width: 1fr;
+    text-align: right;
+    color: #6B6B73;
+}
+
+#message {
+    height: 1;
+    padding: 0 1;
+    color: #A1A1AA;
+}
+
+#hints,
+#setup-hints {
+    dock: bottom;
+    height: 1;
+    padding: 0 1;
+    background: $surface;
+    color: #6B6B73;
+}
+
+/* -- the body: sections on the left, the section on the right -------------------------- */
+#body {
+    height: 1fr;
+}
+
+#sections {
+    width: 30;
+    height: 1fr;
+    background: $background;
+}
+
+#sections > .option-list--option {
+    padding: 0 1;
+}
+
+#sections > .option-list--option-highlighted,
+#sections:focus > .option-list--option-highlighted {
+    background: #2A2A30;
+    color: $accent;
+    text-style: none;
+}
+
+#switcher {
+    width: 1fr;
+    height: 1fr;
+}
+
+#switcher > * {
+    height: 1fr;
+}
+
+/* -- panels --------------------------------------------------------------------------- */
+.panel {
+    border: round #2E2E33;
+    border-title-color: #6B6B73;
+    border-title-style: bold;
+    padding: 0 1;
+}
+
+.panel:focus-within {
+    border: round $accent;
+    border-title-color: $accent;
+}
+
+#status {
+    height: 1fr;
+}
+
+#dashboard {
+    height: 1fr;
+    grid-size: 2 3;
+    grid-columns: 1fr 1fr;
+    grid-rows: 8 7 1fr;
+    grid-gutter: 0 1;
+}
+
+#dashboard > .panel {
+    height: 100%;
+}
+
+#dash-live {
+    column-span: 2;
+}
+
+#dash-live RichLog,
+#logs RichLog {
+    height: 1fr;
+    background: $background;
+}
+
+#libraries,
+#users,
+#devices,
+#streaming,
+#settings,
+#logs {
+    height: 1fr;
+}
+
+/* -- the setup screen: the same panels, a breadcrumb, a hint line --------------------------- */
+#first-run {
+    height: 1fr;
+}
+
+#first-run VerticalScroll {
+    height: 1fr;
+}
+
+#install {
+    height: 12;
+}
+
+#install RichLog {
+    height: 1fr;
+    background: $background;
+}
+
+/* -- tables, fields -------------------------------------------------------------------- */
+DataTable {
+    height: 1fr;
+}
+
+#streaming .help {
+    height: auto;
+}
+
+#trash-line {
+    height: auto;
+    margin-top: 1;
+}
+
+#trash-table {
+    height: auto;
+}
+
+.field {
+    height: auto;
+    margin-bottom: 1;
+}
+
+.help {
+    color: #6B6B73;
+    height: auto;
+}
+
+.problem {
+    color: $error;
+    height: auto;
+    display: none;
+}
+
+.warning {
+    color: $warning;
+    height: auto;
+    display: none;
+}
+
+/* -- modal dialogs -------------------------------------------------------------------- */
+ModalScreen {
+    background: #0B0B0C 70%;
+    align: center middle;
+}
+
+.dialog {
+    width: 76;
+    height: auto;
+    background: $surface;
+}
+
+.question {
+    height: auto;
+    margin-bottom: 1;
+}
+
+.buttons {
+    height: auto;
+    align-horizontal: right;
+    margin-top: 1;
+}
+
+.buttons Button {
+    margin-left: 1;
+}
+
+.dialog .help {
+    margin-bottom: 1;
+}
