@@ -9,8 +9,8 @@ tracks directly in that folder. Its chevron folds it, and ``on_fold`` remembers 
 linked track plays its local file; a server-only track plays through its track source (the
 ``TrackSource`` of the plugin, which downloads it).
 
-The section starts collapsed when the local library has more than 2000 tracks, and expanded
-otherwise (``starts_expanded``, read the first time the section is shown). The fold state of each
+The section is the only one of the Remote window, drawn without a header, so it always starts
+expanded (``starts_expanded``). The fold state of each
 folder is kept in the plugin settings (``explorer_folds``); a folder not named there is expanded.
 A folder reference is ``<server root id>/<folder path>``; an empty path is the root.
 
@@ -45,7 +45,6 @@ SECTION_TITLE = "Library"
 FOLDS_KEY = "explorer_folds"
 # The server roots and their names, stored by the catalog read: {"roots": {root_id: name}}.
 ROOTS_KEY = "server_roots"
-LARGE_LIBRARY = 2000
 _UNNAMED = "Server library"
 
 
@@ -121,8 +120,8 @@ class ServerFolders:
         self.set_folded(row_id, not expanded)
 
     def starts_expanded(self) -> bool:
-        """The section starts collapsed for a local library of more than 2000 tracks."""
-        return len(self._context.library.track_ids()) <= LARGE_LIBRARY
+        """The section always starts expanded: it has no header to unfold it from."""
+        return True
 
     def set_folded(self, ref: str, folded: bool) -> None:
         """Remember the fold state of one folder and show it again."""

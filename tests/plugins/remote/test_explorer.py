@@ -181,21 +181,15 @@ def test_a_root_without_a_stored_name_is_called_server_library(tree: Tree) -> No
     assert tree.folders.tab_title(f"{ROOT_2}/") == "Server library"
 
 
-def test_a_library_of_up_to_2000_tracks_starts_expanded(tree: Tree) -> None:
+def test_a_small_library_starts_expanded(tree: Tree) -> None:
     assert all(row["expanded"] for row in tree.folders.build())
 
 
-def test_the_section_starts_collapsed_only_for_a_library_over_2000_tracks(tmp_path: Path) -> None:
-    small = _tree(tmp_path / "small", tracks=2000)
-    big = _tree(tmp_path / "big", tracks=2001)
-    assert small.folders.starts_expanded() is True
-    assert big.folders.starts_expanded() is False
-
-
-def test_the_section_start_is_not_written_and_the_folders_start_expanded(tmp_path: Path) -> None:
+def test_the_section_starts_expanded_even_for_a_large_library(tmp_path: Path) -> None:
+    # The tree is the Remote window's only section, drawn without a header: folded, it could not
+    # be unfolded. A local library of any size starts it expanded.
     big = _tree(tmp_path, tracks=2001)
-    # The collapsed start is the section's; the folders keep no default of their own.
-    assert big.folders.starts_expanded() is False
+    assert big.folders.starts_expanded() is True
     assert all(row["expanded"] for row in big.folders.build())
     assert big.context.settings.get_json(FOLDS_KEY, None) is None
 
