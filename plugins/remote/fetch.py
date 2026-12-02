@@ -330,6 +330,8 @@ def _metadata(state: _Pass, item_id: str, payload: dict[str, Any]) -> None:
             item = _get(state, item_id)
             if item is not None and isinstance(item.get("sha256"), str):
                 _apply_replacement(state, link, item)
+        else:
+            _refresh_link_audio(state, link)
         return
     if server_item_row(state.store.connection(), item_id) is not None:
         item = _get(state, item_id)
@@ -337,6 +339,22 @@ def _metadata(state: _Pass, item_id: str, payload: dict[str, Any]) -> None:
             _refresh_known(state, item)
         return
     _arrived(state, item_id, payload)
+
+
+def _refresh_link_audio(state: _Pass, link: sqlite3.Row) -> None:
+    """The server recomputed the audio hash of a linked item (same revision and content).
+
+    The server item row and the link keep the new value, so a later match compares with it.
+    """
+    item = _get(state, str(link["item_id"]))
+    if item is None or item.get("sha256") != link["local_sha256"]:
+        return
+    audio = _text_or_none(item.get("audio_hash"))
+    with state.store.transaction() as conn:
+        conn.execute(
+            "UPDATE remote_links SET audio_hash = ? WHERE track_id = ?", (audio, link["track_id"])
+        )
+        upsert_server_item(conn, server_row(item))
 
 
 def _moved(state: _Pass, item_id: str, payload: dict[str, Any]) -> None:

@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _add_admin_reread(admin: argparse.ArgumentParser) -> None:
-    """Register `admin reread-metadata` under the `admin` parser (its commands live elsewhere)."""
+    """Register `admin reread-metadata` and `admin rehash-audio` (their commands live elsewhere)."""
     for action in admin._actions:
         if isinstance(action, argparse._SubParsersAction):
             p = action.add_parser(
@@ -83,6 +83,16 @@ def _add_admin_reread(admin: argparse.ArgumentParser) -> None:
                 help="read the tags of every item, not only the bad ones",
             )
             p.set_defaults(func=commands_library.reread_metadata)
+            p = action.add_parser(
+                "rehash-audio",
+                help="compute the audio hash again (after a change of the audio hash rule)",
+            )
+            p.add_argument(
+                "--mp3-only",
+                action="store_true",
+                help="only the files whose name ends in .mp3",
+            )
+            p.set_defaults(func=commands_library.rehash_audio)
             return
     raise RuntimeError("The admin command has no subcommands.")
 

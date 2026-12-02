@@ -248,3 +248,58 @@ def test_reread_is_registered_under_admin() -> None:
     args = cli.build_parser().parse_args(["admin", "reread-metadata", "--all"])
     assert args.all is True
     assert args.func is not None
+
+
+def rehash(capsys: pytest.CaptureFixture[str], *extra: str) -> tuple[int, dict[str, int]]:
+    code = cli.main(["admin", "rehash-audio", *extra])
+    return code, json.loads(capsys.readouterr().out)
+
+
+def test_rehash_audio_replaces_an_old_mp3_hash_and_tells_the_clients(
+    command_env: Root, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = command_env
+    make_audio(root.folder / "a.mp3", "mp3", title="A")
+    make_audio(root.folder / "b.flac", "flac", title="B")
+    root.scan()
+    root.hash_all()
+    mp3, flac = root.row("a.mp3"), root.row("b.flac")
+    with root.db.transaction() as tx:
+        tx.conn.execute("UPDATE items SET audio_hash = 'ffmpeg-era-value'")
+    before = len(root.payloads("metadata"))
+
+    assert rehash(capsys, "--mp3-only") == (0, {"checked": 1, "skipped": 0, "updated": 1})
+    assert root.row("a.mp3")["audio_hash"] == mp3["audio_hash"]
+    assert root.row("b.flac")["audio_hash"] == "ffmpeg-era-value"
+    sent = root.payloads("metadata")[before:]
+    assert sent == [
+        {"revision": mp3["revision"], "sha256": mp3["sha256"], "audio_hash": mp3["audio_hash"]}
+    ]
+    assert (root.row("a.mp3")["sha256"], root.row("a.mp3")["revision"]) == (
+        mp3["sha256"],
+        mp3["revision"],
+    )
+
+    assert rehash(capsys) == (0, {"checked": 2, "skipped": 0, "updated": 1})
+    assert root.row("b.flac")["audio_hash"] == flac["audio_hash"]
+    assert rehash(capsys) == (0, {"checked": 2, "skipped": 0, "updated": 0})
+
+
+def test_rehash_audio_skips_a_missing_or_changed_file(
+    command_env: Root, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = command_env
+    make_audio(root.folder / "gone.mp3", "mp3", title="G")
+    make_audio(root.folder / "edited.mp3", "mp3", title="E")
+    root.scan()
+    root.hash_all()
+    (root.folder / "gone.mp3").unlink()
+    with (root.folder / "edited.mp3").open("ab") as handle:
+        handle.write(b"x" * 10)
+    assert rehash(capsys, "--mp3-only") == (0, {"checked": 2, "skipped": 2, "updated": 0})
+
+
+def test_rehash_audio_is_registered_under_admin() -> None:
+    args = cli.build_parser().parse_args(["admin", "rehash-audio", "--mp3-only"])
+    assert args.mp3_only is True
+    assert args.func is not None

@@ -73,3 +73,13 @@ def test_read_metadata_never_raises(tmp_path: Path) -> None:
     assert duration is None
     assert text is None or json.loads(text)["status"] == "unreadable"
     assert hashing.read_metadata(tmp_path / "missing.mp3")[1] is None
+
+
+def test_an_mp3_audio_hash_ignores_tag_blocks_before_and_after_the_frames(tmp_path: Path) -> None:
+    """Appended tag bytes used to change ffmpeg's hash of an MP3 (the real server's bug)."""
+    original = make_audio(tmp_path / "a.mp3", "mp3", title="Before")
+    bare = hashing.audio_hash(original)
+    tagged = tmp_path / "tagged.mp3"
+    tail = b"APETAGEX" + bytes(range(256)) * 2000
+    tagged.write_bytes(original.read_bytes() + tail)
+    assert hashing.audio_hash(tagged) == bare

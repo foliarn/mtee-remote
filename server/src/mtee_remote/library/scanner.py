@@ -465,6 +465,79 @@ def reread_metadata(db: Database, settings: Settings, *, everything: bool = Fals
     return result
 
 
+@dataclass
+class RehashResult:
+    """What `rehash_audio` did: items looked at, hashes changed, items left alone (unreadable)."""
+
+    checked: int = 0
+    updated: int = 0
+    skipped: int = 0
+
+
+def rehash_audio(db: Database, settings: Settings, *, mp3_only: bool = False) -> RehashResult:
+    """Compute the audio hash again, from the current file, of the hashed present items.
+
+    Needed when the audio hash rule changes (MP3: frames only, `mpeg_audio`). With `mp3_only`
+    only the items whose path ends in `.mp3` are looked at. The content is not touched: `sha256`
+    and `revision` stay, the stored tags too. A changed audio hash is stored with
+    `store.set_hashes` (journal `metadata`, so the clients refresh their copy). A file that is
+    missing, or whose size or time no longer matches the item (a scan will deal with it), is
+    skipped and left as it is.
+    """
+    conn = db.conn()
+    result = RehashResult()
+    rows = conn.execute(
+        "SELECT item_id, root_id, relative_path, revision, sha256, audio_hash, metadata_json,"
+        " duration_us, size_bytes, mtime_ns FROM items"
+        " WHERE state = 'present' AND hash_state = 'done' AND sha256 IS NOT NULL"
+        " ORDER BY root_id, relative_path"
+    ).fetchall()
+    root_dirs: dict[str, Path] = {}
+    for row in rows:
+        relative: str = row["relative_path"]
+        if mp3_only and not relative.lower().endswith(".mp3"):
+            continue
+        result.checked += 1
+        root_id: str = row["root_id"]
+        base = root_dirs.get(root_id)
+        if base is None:
+            try:
+                base = store.root_path(settings, conn, root_id)
+            except ApiError:
+                result.skipped += 1
+                continue
+            root_dirs[root_id] = base
+        try:
+            path = paths.disk_path(base, relative)
+            info = path.stat()
+        except (OSError, ApiError):
+            result.skipped += 1
+            continue
+        if info.st_size != row["size_bytes"] or info.st_mtime_ns != row["mtime_ns"]:
+            result.skipped += 1
+            continue
+        audio = hashing.audio_hash(path)
+        if audio == row["audio_hash"]:
+            continue
+        with db.transaction() as tx:
+            written = store.set_hashes(
+                tx,
+                row["item_id"],
+                int(row["revision"]),
+                sha256=row["sha256"],
+                audio_hash=audio,
+                metadata_json=row["metadata_json"],
+                duration_us=row["duration_us"],
+                ok=True,
+                relative_path=relative,
+            )
+        if written:
+            result.updated += 1
+        else:
+            result.skipped += 1
+    return result
+
+
 def _is_readable(metadata_json: str | None) -> bool:
     """True when a stored snapshot exists and its `status` is `readable`."""
     if not metadata_json:

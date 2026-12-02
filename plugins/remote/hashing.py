@@ -1,8 +1,10 @@
 """The hashes of the local tracks: the SHA-256 of the file and the audio hash (plan 126.2).
 
-The audio hash is the one the server computes (``server/src/mtee_remote/library/hashing.py``):
-the SHA-256 of the copied audio stream, tags and cover art left out, so a tag edit keeps it. The
-command below is that command, argument for argument, run without a shell.
+The audio hash is the one the server computes (``server/src/mtee_remote/library/hashing.py``),
+with the tags and the cover art left out, so a tag edit keeps it. For an MP3 it is the SHA-256 of
+the MPEG audio frames only (``mpeg_audio.py``: ffmpeg's copied stream of an MP3 also carries
+appended tag bytes). For every other format it is the SHA-256 of the copied audio stream; the
+command below is the server's command, argument for argument, run without a shell.
 
 Hashing runs on a job thread, under the read lease of each track (``context.files.read_lease``),
 so a tag write never races it. The results are cached per path, size and modification time in
@@ -26,6 +28,7 @@ from typing import Any
 
 from mtee.plugins.api import JobContext, PluginContext
 
+from .mpeg_audio import MpegAudioError, mpeg_audio_hash
 from .store import CachedHashes, RemoteStore
 
 log = logging.getLogger(__name__)
@@ -77,8 +80,14 @@ def audio_hash(ffmpeg: Path, path: Path) -> str | None:
     """Return the audio hash of ``path``, or None when it cannot be computed.
 
     None covers a missing or non-audio file, a failed run and a timeout; the SHA-256 is then the
-    only key the match can use for that file.
+    only key the match can use for that file. An MP3 (extension ``.mp3``, or a file that starts as
+    a layer III stream) is hashed in Python from its frames; if that is not possible (no frame
+    found, free-format stream) or the file is another format, ffmpeg's streamhash is used.
     """
+    try:
+        return mpeg_audio_hash(path, anywhere=path.suffix.lower() == ".mp3")
+    except (MpegAudioError, OSError):
+        pass
     command = [
         str(ffmpeg),
         "-v",

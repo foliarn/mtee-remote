@@ -11,6 +11,7 @@ import subprocess
 from pathlib import Path
 
 from mtee_remote import tools
+from mtee_remote.library.mpeg_audio import MpegAudioError, mpeg_audio_hash
 
 log = logging.getLogger(__name__)
 
@@ -30,12 +31,19 @@ def file_sha256(path: Path) -> str:
 
 
 def audio_hash(path: Path) -> str | None:
-    """Return the SHA-256 of the audio stream only (tags and cover art excluded), or None.
+    """Return the SHA-256 of the audio only (tags and cover art excluded), or None.
 
-    Uses ffmpeg's `streamhash` on the copied stream (study 124.1). It stays the same when
+    An MP3 (extension `.mp3`, or a file that starts as a layer III stream) is hashed in Python
+    from its MPEG frames (`mpeg_audio`): ffmpeg's copied stream of an MP3 also carries appended
+    tag bytes. Every other format, and an MP3 with no findable frame or a free-format stream,
+    uses ffmpeg's `streamhash` on the copied stream (study 124.1). The value stays the same when
     tags or cover art change. Any failure (no ffmpeg, unreadable or non-audio file, timeout)
     gives None; the file SHA-256 is then the only matching key.
     """
+    try:
+        return mpeg_audio_hash(path, anywhere=path.suffix.lower() == ".mp3")
+    except (MpegAudioError, OSError):
+        pass
     try:
         command = [
             tools.ffmpeg_path(),

@@ -131,6 +131,33 @@ def reread_metadata(args: argparse.Namespace) -> int:
     return 0
 
 
+def rehash_audio(args: argparse.Namespace) -> int:
+    """`admin rehash-audio [--mp3-only]`: compute the audio hash of the items again.
+
+    Prints one JSON object: `{"checked", "updated", "skipped"}`. On a refusal it prints
+    `{"error": "<sentence>"}` and returns 1, as the other admin commands do.
+    """
+    try:
+        settings, db = _open()
+    except _CommandError as error:
+        print(json.dumps({"error": str(error)}, ensure_ascii=False))
+        return 1
+    try:
+        result = scanner.rehash_audio(db, settings, mp3_only=bool(args.mp3_only))
+    except (OSError, ApiError) as error:
+        print(json.dumps({"error": f"The audio hashes could not be computed again: {error}"}))
+        return 1
+    finally:
+        db.close()
+    print(
+        json.dumps(
+            {"checked": result.checked, "updated": result.updated, "skipped": result.skipped},
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def _scan(db: Database, settings: Settings, root_id: str) -> scanner.ScanResult:
     try:
         return scanner.scan_root(db, settings, root_id)
