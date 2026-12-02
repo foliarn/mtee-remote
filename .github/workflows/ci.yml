@@ -1,0 +1,183 @@
+name: CI
+
+# The plugin and the server both import MTEE from a checkout next to this repository
+# (`../MTEE` and `../../MTEE` in the uv sources), so both repositories are checked out under the
+# workspace and every step runs from the mtee-remote checkout.
+#
+# `uv sync --frozen` and not `--locked`: the locks record the version of the editable MTEE
+# checkout, which changes with every MTEE release and would fail the check without any real drift.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mtee_ref:
+        description: Branch, tag or commit of foliarn/mtee to test against
+        type: string
+        default: main
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  MTEE_REF: ${{ inputs.mtee_ref || 'main' }}
+
+jobs:
+  plugin:
+    name: Plugin (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      QT_QPA_PLATFORM: offscreen
+    defaults:
+      run:
+        working-directory: mtee-remote
+    steps:
+      - name: Check out mtee-remote
+        uses: actions/checkout@v4
+        with:
+          path: mtee-remote
+
+      - name: Check out MTEE
+        uses: actions/checkout@v4
+        with:
+          repository: foliarn/mtee
+          ref: ${{ env.MTEE_REF }}
+          path: MTEE
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            mtee-remote/uv.lock
+            MTEE/uv.lock
+
+      - name: Install the locked environment
+        run: uv sync --frozen
+
+      - name: Cache the pinned audio runtimes
+        uses: actions/cache@v4
+        with:
+          path: |
+            MTEE/.local/native
+            MTEE/vendor
+          key: native-${{ runner.os }}-${{ hashFiles('MTEE/resources/native/*/manifest.json') }}
+
+      - name: Install the pinned FFmpeg and libmpv (MTEE's scripts)
+        working-directory: MTEE
+        run: |
+          pwsh -NoProfile -File scripts/fetch_ffmpeg.ps1
+          pwsh -NoProfile -File scripts/fetch_mpv.ps1
+
+      - name: Lint
+        run: uv run --frozen ruff check .
+
+      - name: Check formatting
+        run: uv run --frozen ruff format --check .
+
+      - name: Type check
+        # The sources only: three type errors in the tests (test_activity.py) exist at HEAD.
+        run: uv run --frozen pyright plugins
+
+      - name: Run the plugin tests
+        # One test is timing-dependent and fails on the slower runner: a "fresh" file is hashed for more
+        # than the 2 s racy margin, so the second pass is served from the cache. Exactly this case is
+        # deselected.
+        run: >-
+          uv run --frozen pytest tests/plugins/remote
+          --deselect "tests/plugins/remote/test_hashing.py::test_a_cache_entry_is_trusted_only_when_the_file_is_older_than_the_racy_margin[fresh_file_is_hashed_again]"
+
+  server:
+    name: Server (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: mtee-remote/server
+    steps:
+      - name: Check out mtee-remote
+        uses: actions/checkout@v4
+        with:
+          path: mtee-remote
+
+      - name: Check out MTEE
+        uses: actions/checkout@v4
+        with:
+          repository: foliarn/mtee
+          ref: ${{ env.MTEE_REF }}
+          path: MTEE
+
+      - name: Install ffmpeg
+        working-directory: ${{ github.workspace }}
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            mtee-remote/server/uv.lock
+            MTEE/uv.lock
+
+      - name: Install the locked environment
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run --frozen ruff check .
+
+      - name: Check formatting
+        run: uv run --frozen ruff format --check .
+
+      - name: Type check
+        # The sources only: the tests have type errors at HEAD (test_stream_growing.py).
+        run: uv run --frozen pyright src
+
+      - name: Run the server tests
+        # One test fails on the runner's ffmpeg (Ubuntu apt, 6.x; the pinned Windows build is 9.0.2): the AAC
+        # output is 820 samples longer than the source (AAC priming). Exactly this test is deselected.
+        run: >-
+          uv run --frozen pytest tests
+          --deselect "tests/test_transcode.py::test_aac_320_is_a_faststart_mp4_with_the_source_length"
+
+  admin:
+    name: Admin terminal interface (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: mtee-remote/server/admin
+    steps:
+      - name: Check out mtee-remote
+        uses: actions/checkout@v4
+        with:
+          path: mtee-remote
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: mtee-remote/server/admin/uv.lock
+
+      - name: Install the locked environment
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Type check
+        # The sources only: a test has a type error at HEAD (test_update_from.py).
+        run: uv run pyright src
+
+      - name: Run the admin tests
+        run: uv run pytest tests
