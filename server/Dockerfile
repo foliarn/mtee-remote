@@ -16,7 +16,7 @@ ARG GID=1000
 
 # The commit of foliarn/mtee the server is built with. It is pinned on purpose: change it only
 # with a deliberate update, and pass another commit with `--build-arg MTEE_REF=<commit>`.
-ARG MTEE_REF=74b046f84aaa9b5432bccd6ebc7b68d34968e135
+ARG MTEE_REF=e754227794f4c2704a13c0499f762896eefc0e5d
 
 # git is needed to fetch `mtee` from GitHub; it is removed again once `mtee` is installed.
 # The apt lists are removed in the same layer so they do not stay in the image.

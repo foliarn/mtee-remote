@@ -44,12 +44,13 @@
     pwsh -File scripts/deploy_server.ps1 -DryRun
 
 .EXAMPLE
-    pwsh -File scripts/deploy_server.ps1 -Host tofik@192.168.1.29
+    pwsh -File scripts/deploy_server.ps1 -Host me@192.168.1.10
 #>
 [CmdletBinding()]
 param(
     [Alias('Host')]
-    [string]$SshHost = 'tofik@192.168.1.29',
+    # Defaults to the MTEE_REMOTE_DEPLOY_HOST environment variable (user@address).
+    [string]$SshHost = $env:MTEE_REMOTE_DEPLOY_HOST,
     [string]$Ref = 'HEAD',
     [switch]$SkipBackup,
     [switch]$SkipAdmin,
@@ -58,6 +59,11 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if (-not $SshHost) {
+    Write-Error 'Name the server: -Host user@address, or set MTEE_REMOTE_DEPLOY_HOST.'
+    exit 1
+}
 
 $Repo = 'foliarn/mtee-remote'
 $Root = Split-Path -Parent $PSScriptRoot

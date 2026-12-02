@@ -26,8 +26,12 @@ MTEE Remote is licensed under the GNU Affero General Public License version 3 or
 ## Quick install with the admin program
 
 On the server host (Linux, Docker Engine with the Compose plugin), as a normal user that may use
-Docker. The repository is private, so the server cannot download it: the first install uses an
-archive of the commit, made on your PC and copied to the server.
+Docker, install a release (here v0.1.0):
+
+    curl -fsSL https://raw.githubusercontent.com/foliarn/mtee-remote/v0.1.0/server/install.sh | MTEE_REMOTE_REF=v0.1.0 sh
+
+To install a commit that is not on GitHub, use an archive of it, made on your PC and copied to
+the server.
 
 On your PC, in the repository root, make the archive of the commit (here `HEAD`, or the commit you
 want), and copy it to the server, for example with `scp`:
@@ -42,7 +46,7 @@ On the server, unpack it and run the install script from it, with the archive an
 
 Later updates are made from your PC, with `scripts/deploy_server.ps1` (see the
 [Deploy section](../README.md#deploy) of the root README). The admin program's Update key says so
-too, because it cannot download the private repository.
+too when the server was installed from an archive.
 
 The script installs the server source and `mtee-remote-admin`, a terminal program that asks the
 settings, builds and starts the server, creates the admin account and adopts the music folder.

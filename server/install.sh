@@ -1,7 +1,8 @@
 #!/bin/sh
 # Install MTEE Remote's admin program and the server source, on a Linux host with Docker.
 #
-#   MTEE_REMOTE_TARBALL=<archive of the repository> sh install.sh   (the repository is private)
+#   curl -fsSL https://raw.githubusercontent.com/foliarn/mtee-remote/v0.1.0/server/install.sh | MTEE_REMOTE_REF=v0.1.0 sh
+#   MTEE_REMOTE_TARBALL=<archive of the repository> sh install.sh   (a commit not on GitHub)
 #
 # Writes only in your home folder, never asks for root:
 #   ~/.local/share/mtee-remote/source   the server source (the one before: source.previous)

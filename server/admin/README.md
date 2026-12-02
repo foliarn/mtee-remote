@@ -9,8 +9,8 @@ On the server host (Linux, Docker Engine with the Compose plugin):
 
     tar -xzf mtee-remote-<commit>.tar.gz && MTEE_REMOTE_TARBALL=mtee-remote-<commit>.tar.gz sh mtee-remote/server/install.sh
 
-(the repository is private: copy its archive to the server first; later updates come from
-`scripts/deploy_server.ps1` on your PC)
+(or `curl -fsSL https://raw.githubusercontent.com/foliarn/mtee-remote/v0.1.0/server/install.sh |
+MTEE_REMOTE_REF=v0.1.0 sh` to install a release from GitHub)
 
 The script:
 

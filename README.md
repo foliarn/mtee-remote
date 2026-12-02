@@ -4,7 +4,17 @@ MTEE Remote is the optional, self-hosted server for [MTEE](https://github.com/fo
 local music player and library manager, and the MTEE plugin that connects a desktop to it. MTEE
 works without it.
 
-This repository is private for now. It has no remote yet.
+## Install
+
+- **Plugin:** in MTEE 0.3.1 or later, open Plugins, find MTEE Remote in the marketplace list and
+  install it. The `.mteeplugin` file is also attached to each
+  [release](https://github.com/foliarn/mtee-remote/releases).
+- **Server:** on a Linux host with Docker, see [server/README.md](server/README.md). In short:
+
+      curl -fsSL https://raw.githubusercontent.com/foliarn/mtee-remote/v0.1.0/server/install.sh | MTEE_REMOTE_REF=v0.1.0 sh
+
+The admin terminal program is usable but not finished: its next version comes with the next
+release.
 
 ## What it holds
 
@@ -57,8 +67,7 @@ checkout next to this repository.
 
 ## Deploy
 
-The repository is private, so the home server cannot download it. The server is updated from this
-PC, with a local archive of one commit:
+A server can also be updated from a development PC, with a local archive of one commit:
 
     pwsh -File scripts/deploy_server.ps1              # the commit HEAD (a clean working tree)
     pwsh -File scripts/deploy_server.ps1 -DryRun      # print the remote commands, send nothing
@@ -68,7 +77,8 @@ copies `git archive` of the commit to the server, backs up the database inside t
 (`-SkipBackup` to skip), reinstalls the admin program (`-SkipAdmin` to skip), runs
 `mtee-remote-admin --update-from`, which rebuilds and restarts the server and waits for `/health`,
 and records the commit in the admin program's `admin.json`. It stops at the first failing step and
-names it. The host defaults to `tofik@192.168.1.29` (`-Host` to change it). The first install is
+names it. The host comes from `-Host user@address` or the `MTEE_REMOTE_DEPLOY_HOST` environment
+variable. The first install is
 in [server/README.md](server/README.md).
 
 ## Licences
