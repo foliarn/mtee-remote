@@ -52,6 +52,9 @@ from mtee.plugins.remote.offload import (  # pyright: ignore[reportMissingImport
 from mtee.plugins.remote.sources import (  # pyright: ignore[reportMissingImports]
     ServerTracks,
 )
+from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
+    FolderMapping,
+)
 
 
 class _Link:
@@ -160,7 +163,7 @@ def test_format_size_reads_like_the_mockups() -> None:
 
 
 # -- offer -----------------------------------------------------------------------------------
-def test_a_linked_track_offers_remove_from_this_computer_first_and_delete_everywhere(
+def test_a_linked_track_offers_delete_from_this_pc_first_and_delete_everywhere(
     computer: Computer, sources: dict[str, Path]
 ) -> None:
     track_id = add_and_push(computer, sources)
@@ -169,13 +172,15 @@ def test_a_linked_track_offers_remove_from_this_computer_first_and_delete_everyw
 
     assert [choice.choice_id for choice in choices] == [REMOVE_LOCAL, DELETE_EVERYWHERE]
     remove, delete = choices
-    assert remove.label == "Remove from this computer"
+    assert remove.label == "Delete from this PC"
     assert remove.tone == "normal" and remove.replaces_recycle
-    assert remove.description.startswith("Frees ")
-    assert remove.description.endswith("The tracks stay on the server and play from there.")
+    assert remove.description.startswith("The file goes to the trash and frees ")
+    assert remove.description.endswith("you can still stream it or download it again.")
     assert delete.label == "Delete everywhere"
     assert delete.tone == "danger" and delete.replaces_recycle
-    assert delete.description == "Moves the files to the Recycle Bin and the server trash."
+    assert delete.description == (
+        "Also removes it from the server, so every device loses it. This cannot be undone."
+    )
 
 
 def test_a_server_only_track_offers_delete_everywhere_only(
@@ -411,8 +416,8 @@ def test_download_without_a_mapping_says_what_to_set_up_and_moves_nothing(
     )
 
     assert text == (
-        "Nothing was downloaded. Set up sync for this server folder first "
-        "(Plugins > MTEE Remote, Sync tab)."
+        "Nothing was downloaded. This song has no folder on this computer yet. "
+        "Download it from the Sync page."
     )
     assert not (computer.local / "Album" / "unmapped.flac").exists()
     assert ("attach", track_id, computer.local / "Album") not in files_of(computer).calls
@@ -462,3 +467,35 @@ def test_download_refuses_a_track_that_is_not_server_only(
     assert text == "Nothing to download: the selected tracks are not server only."
     assert computer.link(linked) is not None
     assert not any(call[0] == "attach" for call in files_of(computer).calls)
+
+
+def test_the_track_actions_carry_the_labels_of_the_menu(computer: Computer) -> None:
+    labels = {item.action_id: item.label for item in service(computer).track_actions()}
+
+    assert labels[FREE_UP_ACTION] == "Free up space (keep on server)"
+    assert labels[DOWNLOAD_ACTION] == "Download to this PC"
+
+
+def test_a_collection_with_no_folder_here_is_downloaded_into_a_new_library_folder(
+    computer: Computer, sources: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Plan 145: ``vinyles`` only exists on the server; its songs get a folder of that name."""
+    computer.store.save_mapping(FolderMapping(str(computer.local), computer.root_id, "Music", ""))
+    upload_file(computer.peer, computer.root_id, "vinyles/garage/one.flac", sources["long"])
+    wait_hashed(computer.client, computer.root_id)
+    computer.fetch()
+    track_id, item_id = server_only_of(computer, "vinyles/garage/one.flac")
+    monkeypatch.setitem(OffloadService.start_download.__globals__, "submit", _run_job_inline)
+
+    service(computer).start_download([track_id])
+
+    folder = computer.local.parent / "vinyles"
+    assert (folder / "garage" / "one.flac").is_file()
+    assert FolderMapping(str(folder), computer.root_id, "vinyles", "") in computer.store.mappings()
+    assert str(folder) in [str(root.path) for root in computer.library.roots()]
+    assert computer.link(track_id)["server_path"] == "vinyles/garage/one.flac"
+    assert source_row(computer, item_id)["source_track_id"] is None
+
+
+def _run_job_inline(_context: object, _label: str, work: Any, done: Any, **_: Any) -> None:
+    done(work(fake_job()), None)

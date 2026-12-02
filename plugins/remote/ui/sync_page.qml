@@ -2,12 +2,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 import Mtee
 
-// The Sync page of MTEE Remote (plan 143): one tab of the centre windows. Its status line says what
-// the sync does (Sync is off, Syncing, Last synced, Offline); then the folders that sync (Edit,
-// Stop syncing, Add a folder), what syncs (playlists and likes), the changes waiting (Apply in
-// Manual mode, Retry when one failed) and the conflicts (a click opens the conflict). Stop syncing
-// asks first in one ConfirmDialog. The core sets workspace, tab, groupId, groupIndex, bottomInset and
-// backend after loading.
+// The Sync page of MTEE Remote (plans 143 and 145): one tab of the centre windows, opened by the
+// Sync button of the Remote window (which does not sync). A centred column, 720 px at most. Title
+// and Sync now on one row, the time of the last sync under them; then the backed up folders (a box
+// each), the songs being sent, the songs only the server has (foldable by collection, with
+// Download), the playlists and likes (foldable), and the conflicts. The core sets workspace, tab,
+// groupId, groupIndex, bottomInset and backend after loading.
 Rectangle {
     id: page
 
@@ -17,32 +17,71 @@ Rectangle {
     property int groupIndex: 0
     property int bottomInset: 0
     property var backend
-    readonly property bool syncSetUp: backend ? backend.syncSetUp : false
+
+    // The lists are replaced only when their content changed: the backend tells about every step
+    // of a send, and a list drawn again each time would lose its folds and flicker.
+    property var folders: []
+    property var sending: []
+    property var collections: []
+    property var playlists: []
+    property var changes: []
+    property var conflicts: []
+    property var open: ({})
     readonly property bool canSync: backend ? backend.canSync : false
     readonly property bool showApply: backend ? backend.showApply : false
     readonly property bool canRetry: backend ? backend.canRetry : false
-    readonly property var folders: backend ? backend.folderRows : []
-    readonly property var changes: backend ? backend.changeRows : []
-    readonly property var conflicts: backend ? backend.conflictRows : []
 
     objectName: "remoteSyncPage"
     color: Theme.editor
 
-    // The question of Stop syncing: nothing is unlinked before the danger button is pressed.
-    function askStop(path, name) {
-        confirm.pending = path
-        confirm.title = "Stop syncing " + name + "?"
-        confirm.text = "Its files stay on this computer and on the server."
-        confirm.buttons = [{ "key": "cancel", "label": "Cancel", "kind": "ghost" },
-                           { "key": "confirm", "label": "Stop syncing", "kind": "danger" }]
-        confirm.open()
+    function same(current, fresh) {
+        const text = JSON.stringify(fresh)
+        return JSON.stringify(current) === text ? current : JSON.parse(text)
+    }
+
+    function readRows() {
+        if (!page.backend)
+            return
+        page.folders = page.same(page.folders, page.backend.folderRows)
+        page.sending = page.same(page.sending, page.backend.sendingRows)
+        page.collections = page.same(page.collections, page.backend.backup.remoteOnly)
+        page.playlists = page.same(page.playlists, page.backend.playlistRows)
+        page.changes = page.same(page.changes,
+            page.backend.changeRows.filter(row => row.tone === "warning"))
+        page.conflicts = page.same(page.conflicts, page.backend.conflictRows)
+    }
+
+    function isOpen(key, byDefault) {
+        return page.open[key] === undefined ? byDefault : page.open[key]
+    }
+
+    function toggle(key, byDefault) {
+        const next = Object.assign({}, page.open)
+        next[key] = !page.isOpen(key, byDefault)
+        page.open = next
+    }
+
+    // A new folder is not new any more once the page was seen (and left).
+    function seen() {
+        if (page.backend)
+            page.backend.markFoldersSeen()
+    }
+
+    onBackendChanged: readRows()
+    onVisibleChanged: if (!page.visible) page.seen()
+    Component.onDestruction: page.seen()
+
+    Connections {
+        target: page.backend ? page.backend : null
+        ignoreUnknownSignals: true
+        function onChanged() { page.readRows() }
     }
 
     Flickable {
         id: scroller
         anchors.fill: parent
         anchors.bottomMargin: page.bottomInset
-        contentHeight: column.implicitHeight + 40
+        contentHeight: column.implicitHeight + 70
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         WheelScrollHandler { flickable: scroller }
@@ -51,71 +90,65 @@ Rectangle {
         Column {
             id: column
             objectName: "remoteSyncColumn"
-            // The column of the settings pages: 24 px from the left edge, 720 px wide at most.
-            x: 24
-            y: 30
+            // Centred, 24 px from the edges at least, 720 px wide at most.
             width: Math.min(720, scroller.width - 48)
+            x: Math.max(24, (scroller.width - width) / 2)
+            y: 30
             spacing: 14
 
+            // The title and Sync now share a row; the last sync is grey under them.
             Column {
                 width: parent.width
                 spacing: 2
 
                 SectionLabel { text: "Remote" }
 
-                Text {
-                    text: "Sync"
-                    color: Theme.textPrimary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeHeading
-                    font.weight: Font.Bold
-                }
-
-                Text {
-                    objectName: "remoteSyncStatus"
+                Item {
+                    objectName: "remoteSyncTitleRow"
                     width: parent.width
-                    wrapMode: Text.WordWrap
-                    text: page.backend ? page.backend.statusText : ""
-                    color: Theme.textSecondary
-                    font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeSecondary
-                }
+                    height: Math.max(titleText.implicitHeight, syncNow.implicitHeight)
 
-                Row {
-                    spacing: 12
-
-                    TextButton {
-                        objectName: "remoteSyncSetUp"
-                        visible: !page.syncSetUp
-                        text: "Set up sync…"
-                        kind: "primary"
-                        onClicked: page.backend.openSetup()
+                    Text {
+                        id: titleText
+                        anchors.left: parent.left
+                        anchors.right: syncNow.left
+                        anchors.rightMargin: 12
+                        anchors.verticalCenter: parent.verticalCenter
+                        elide: Text.ElideRight
+                        text: "Sync"
+                        color: Theme.textPrimary
+                        font.family: Theme.fontFamily
+                        font.pixelSize: Theme.fontSizeHeading
+                        font.weight: Font.Bold
                     }
 
                     TextButton {
+                        id: syncNow
                         objectName: "remoteSyncNow"
-                        visible: page.syncSetUp
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
                         text: "Sync now"
                         kind: "primary"
                         enabledAction: page.canSync
                         onClicked: page.backend.syncNow()
                     }
+                }
 
-                    TextButton {
-                        objectName: "remoteSyncApply"
-                        visible: page.showApply
-                        text: "Apply changes (" + (page.backend ? page.backend.pendingCount : 0) + ")"
-                        kind: "ghost"
-                        enabledAction: page.backend ? !page.backend.busy : false
-                        onClicked: page.backend.applyPending()
-                    }
+                Text {
+                    objectName: "remoteSyncStatus"
+                    width: parent.width
+                    elide: Text.ElideRight
+                    text: page.backend ? page.backend.lastSyncText : ""
+                    color: Theme.textSecondary
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSecondary
                 }
             }
 
-            // The folders that sync: this folder, its server folder and the direction.
-            Group {
+            // The library folders: a box each. Unticking only stops sending.
+            SyncSection {
                 objectName: "remoteSyncFolders"
-                title: "Folders"
+                title: "Backed up folders"
 
                 Repeater {
                     model: page.folders
@@ -125,55 +158,73 @@ Rectangle {
                         required property var modelData
 
                         objectName: "remoteSyncFolder"
-                        width: page.width
-                        height: 56
+                        width: column.width
+                        height: Math.max(56, folderText.implicitHeight + 16)
+
+                        CheckLine {
+                            id: folderBox
+                            objectName: "remoteSyncFolderBox"
+                            x: 0
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: 16
+                            height: 20
+                            checked: folderEntry.modelData.ticked
+                            onToggled: (value) => page.backend.backup.setTicked(
+                                folderEntry.modelData.path, value)
+                        }
 
                         Column {
+                            id: folderText
                             anchors.left: parent.left
-                            anchors.right: folderButtons.left
-                            anchors.rightMargin: 24
+                            anchors.leftMargin: 28
+                            anchors.right: folderStatus.left
+                            anchors.rightMargin: 16
                             anchors.verticalCenter: parent.verticalCenter
                             spacing: 2
 
-                            Text {
+                            Row {
+                                spacing: 8
                                 width: parent.width
-                                elide: Text.ElideRight
-                                text: folderEntry.modelData.localText + " ↔ " + folderEntry.modelData.serverText
-                                color: Theme.textPrimary
-                                font.family: Theme.fontFamily
-                                font.pixelSize: Theme.fontSizeBody
+
+                                Text {
+                                    width: Math.min(implicitWidth, parent.width
+                                        - (newChip.visible ? newChip.width + 8 : 0))
+                                    elide: Text.ElideRight
+                                    text: folderEntry.modelData.name
+                                    color: Theme.textPrimary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSizeBody
+                                }
+
+                                TagChip {
+                                    id: newChip
+                                    objectName: "remoteSyncNew"
+                                    visible: folderEntry.modelData.isNew
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "New"
+                                    tone: "primary"
+                                }
                             }
 
                             Text {
                                 width: parent.width
-                                elide: Text.ElideRight
-                                text: folderEntry.modelData.direction
+                                elide: Text.ElideMiddle
+                                text: folderEntry.modelData.localText + " → "
+                                    + folderEntry.modelData.serverText
                                 color: Theme.textSecondary
                                 font.family: Theme.fontFamily
                                 font.pixelSize: Theme.fontSizeSmall
                             }
                         }
 
-                        Row {
-                            id: folderButtons
+                        Text {
+                            id: folderStatus
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
-                            spacing: 6
-
-                            TextButton {
-                                objectName: "remoteSyncEdit"
-                                text: "Edit"
-                                kind: "ghost"
-                                onClicked: page.backend.openSetup()
-                            }
-
-                            TextButton {
-                                objectName: "remoteSyncStop"
-                                text: "Stop syncing"
-                                kind: "ghost"
-                                enabledAction: page.backend ? !page.backend.busy : false
-                                onClicked: page.askStop(folderEntry.modelData.path, folderEntry.modelData.name)
-                            }
+                            text: folderEntry.modelData.status
+                            color: folderEntry.modelData.sending ? Theme.textSecondary : Theme.textMuted
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeSmall
                         }
                     }
                 }
@@ -183,47 +234,74 @@ Rectangle {
                     visible: page.folders.length === 0
                     width: parent.width
                     wrapMode: Text.WordWrap
-                    text: "No folder syncs yet."
+                    text: "No library folder yet. Add one in the Explorer."
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeSmall
                 }
 
-                TextButton {
-                    objectName: "remoteSyncAddFolder"
-                    text: "+ Add a folder"
-                    kind: "ghost"
-                    onClicked: page.backend.openSetup()
-                }
-            }
-
-            // What syncs, counted from the plugin's tables (read only).
-            Group {
-                objectName: "remoteSyncWhat"
-                title: "Playlists and likes"
-
                 Text {
-                    objectName: "remoteSyncCounts"
                     width: parent.width
                     wrapMode: Text.WordWrap
-                    text: page.backend ? page.backend.countsText : ""
+                    text: "Folders come from your library. Tick one to back it up to "
+                        + "music/<folder name> on your server. A new library folder appears here unticked."
                     color: Theme.textSecondary
                     font.family: Theme.fontFamily
-                    font.pixelSize: Theme.fontSizeBody
+                    font.pixelSize: Theme.fontSizeSmall
+                    lineHeight: 1.15
                 }
             }
 
-            Group {
-                objectName: "remoteSyncChanges"
-                title: "Changes waiting"
+            // The songs on their way, the one being sent first with its progress.
+            SyncSection {
+                objectName: "remoteSyncSending"
+                title: "Sending"
+                count: page.backend ? page.backend.sendingText : ""
 
-                TextButton {
-                    objectName: "remoteSyncRetry"
-                    visible: page.canRetry
-                    text: "Retry failed"
-                    kind: "ghost"
-                    enabledAction: page.backend ? !page.backend.busy : false
-                    onClicked: page.backend.retryFailed()
+                Repeater {
+                    model: page.sending
+
+                    delegate: Item {
+                        id: sendEntry
+                        required property var modelData
+
+                        objectName: "remoteSyncSend"
+                        width: column.width
+                        height: sendEntry.modelData.state === "sending" ? 46 : 34
+
+                        Text {
+                            id: sendName
+                            anchors.left: parent.left
+                            anchors.right: sendDetail.left
+                            anchors.rightMargin: 10
+                            y: sendEntry.modelData.state === "sending" ? 6 : 8
+                            elide: Text.ElideRight
+                            text: sendEntry.modelData.name
+                            color: Theme.textPrimary
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeSecondary
+                        }
+
+                        Text {
+                            id: sendDetail
+                            anchors.right: parent.right
+                            anchors.baseline: sendName.baseline
+                            text: sendEntry.modelData.detail
+                            color: Theme.textMuted
+                            font.family: Theme.fontFamily
+                            font.pixelSize: Theme.fontSizeSmall
+                        }
+
+                        ProgressLine {
+                            objectName: "remoteSyncProgress"
+                            visible: sendEntry.modelData.state === "sending"
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: sendName.bottom
+                            anchors.topMargin: 6
+                            progress: sendEntry.modelData.progress
+                        }
+                    }
                 }
 
                 Repeater {
@@ -233,10 +311,10 @@ Rectangle {
                         required property var modelData
 
                         objectName: "remoteSyncChange"
-                        width: page.width
+                        width: column.width
                         elide: Text.ElideRight
                         text: modelData.name + (modelData.count ? " · " + modelData.count : "")
-                        color: modelData.tone === "warning" ? Theme.warning : Theme.textSecondary
+                        color: Theme.warning
                         font.family: Theme.fontFamily
                         font.pixelSize: Theme.fontSizeSmall
                     }
@@ -244,16 +322,275 @@ Rectangle {
 
                 Text {
                     objectName: "remoteSyncNothing"
-                    visible: page.changes.length === 0
+                    visible: page.sending.length === 0 && page.changes.length === 0
                     width: parent.width
                     text: "Nothing waiting."
                     color: Theme.textMuted
                     font.family: Theme.fontFamily
                     font.pixelSize: Theme.fontSizeSmall
                 }
+
+                Row {
+                    spacing: 8
+                    visible: page.showApply || page.canRetry
+
+                    TextButton {
+                        objectName: "remoteSyncApply"
+                        visible: page.showApply
+                        text: "Apply changes (" + (page.backend ? page.backend.pendingCount : 0) + ")"
+                        kind: "ghost"
+                        enabledAction: page.backend ? !page.backend.busy : false
+                        onClicked: page.backend.applyPending()
+                    }
+
+                    TextButton {
+                        objectName: "remoteSyncRetry"
+                        visible: page.canRetry
+                        text: "Retry failed"
+                        kind: "ghost"
+                        enabledAction: page.backend ? !page.backend.busy : false
+                        onClicked: page.backend.retryFailed()
+                    }
+                }
             }
 
-            Group {
+            // The songs only the server has: one fold per collection, songs read when it opens.
+            SyncSection {
+                objectName: "remoteSyncServerOnly"
+                title: "Only on the server"
+                count: page.backend && page.backend.backup.remoteOnlyCount > 0
+                    ? page.backend.backup.remoteOnlyText : ""
+
+                Repeater {
+                    model: page.collections
+
+                    delegate: Column {
+                        id: collection
+                        required property var modelData
+
+                        readonly property string key: "server:" + collection.modelData.name
+                        readonly property bool opened: page.isOpen(collection.key, true)
+                        property var songs: []
+                        property bool more: false
+
+                        objectName: "remoteSyncCollection"
+                        width: column.width
+
+                        function load(offset) {
+                            const rows = page.backend.backup.remoteOnlySongs(
+                                collection.modelData.name, offset === 0 ? 10 : 50, offset)
+                            collection.songs = offset === 0 ? rows : collection.songs.concat(rows)
+                            collection.more = collection.songs.length < collection.modelData.songs
+                        }
+
+                        onOpenedChanged: if (collection.opened && collection.songs.length === 0)
+                            collection.load(0)
+                        Component.onCompleted: if (collection.opened) collection.load(0)
+
+                        FoldHeader {
+                            objectName: "remoteSyncCollectionHeader"
+                            width: parent.width
+                            opened: collection.opened
+                            title: collection.modelData.label
+                            count: collection.modelData.songsText
+                            onClicked: page.toggle(collection.key, true)
+                        }
+
+                        Column {
+                            visible: collection.opened
+                            x: 22
+                            width: parent.width - 22
+
+                            Item {
+                                width: parent.width
+                                height: Math.max(collectionNote.implicitHeight, 32) + 8
+
+                                Text {
+                                    id: collectionNote
+                                    anchors.left: parent.left
+                                    anchors.right: downloadAll.left
+                                    anchors.rightMargin: 12
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    wrapMode: Text.WordWrap
+                                    text: collection.modelData.note
+                                    color: Theme.textSecondary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSizeSmall
+                                    lineHeight: 1.15
+                                }
+
+                                TextButton {
+                                    id: downloadAll
+                                    objectName: "remoteSyncDownloadAll"
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    implicitHeight: 28
+                                    text: "Download all"
+                                    kind: "ghost"
+                                    onClicked: page.backend.backup.downloadCollection(
+                                        collection.modelData.name)
+                                }
+                            }
+
+                            Repeater {
+                                model: collection.songs
+
+                                delegate: Item {
+                                    id: songEntry
+                                    required property var modelData
+
+                                    objectName: "remoteSyncSong"
+                                    width: parent.width
+                                    height: 34
+
+                                    Icon {
+                                        id: songIcon
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        name: "cloud"
+                                        size: 16
+                                        color: Theme.textSecondary
+                                    }
+
+                                    Text {
+                                        anchors.left: songIcon.right
+                                        anchors.leftMargin: 10
+                                        anchors.right: songDownload.left
+                                        anchors.rightMargin: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        elide: Text.ElideRight
+                                        text: songEntry.modelData.name
+                                        color: Theme.textPrimary
+                                        font.family: Theme.fontFamily
+                                        font.pixelSize: Theme.fontSizeSecondary
+                                    }
+
+                                    TextButton {
+                                        id: songDownload
+                                        objectName: "remoteSyncSongDownload"
+                                        anchors.right: parent.right
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        implicitHeight: 26
+                                        text: "Download"
+                                        kind: "ghost"
+                                        onClicked: page.backend.backup.downloadSong(
+                                            songEntry.modelData.trackId)
+                                    }
+                                }
+                            }
+
+                            Item {
+                                visible: collection.more
+                                width: parent.width
+                                height: 34
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "Show "
+                                        + (collection.modelData.songs - collection.songs.length)
+                                        + " more"
+                                    color: Theme.textSecondary
+                                    font.family: Theme.fontFamily
+                                    font.pixelSize: Theme.fontSizeSecondary
+                                }
+
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: collection.load(collection.songs.length)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    objectName: "remoteSyncNoServerOnly"
+                    visible: page.collections.length === 0
+                    width: parent.width
+                    text: "Every song on the server is on this computer."
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+            }
+
+            // What syncs besides the files: the playlists and the likes, in one fold.
+            SyncSection {
+                objectName: "remoteSyncWhat"
+                title: "Playlists and likes"
+
+                FoldHeader {
+                    objectName: "remoteSyncPlaylistsHeader"
+                    visible: page.playlists.length > 0
+                    width: parent.width
+                    opened: page.isOpen("playlists", false)
+                    title: (page.backend ? page.backend.playlistsText : "").split(" · ")[0]
+                    count: (page.backend ? page.backend.playlistsText : "").split(" · ")[1] || ""
+                    onClicked: page.toggle("playlists", false)
+                }
+
+                Column {
+                    visible: page.playlists.length > 0 && page.isOpen("playlists", false)
+                    x: 22
+                    width: parent.width - 22
+
+                    Repeater {
+                        model: page.playlists
+
+                        delegate: Item {
+                            id: playlistEntry
+                            required property var modelData
+
+                            objectName: "remoteSyncPlaylist"
+                            width: parent.width
+                            height: 34
+
+                            Icon {
+                                id: playlistIcon
+                                anchors.verticalCenter: parent.verticalCenter
+                                name: playlistEntry.modelData.kind === "likes" ? "heart" : "playlists"
+                                size: 16
+                                color: Theme.textSecondary
+                            }
+
+                            Text {
+                                anchors.left: playlistIcon.right
+                                anchors.leftMargin: 10
+                                anchors.right: playlistSongs.left
+                                anchors.rightMargin: 10
+                                anchors.verticalCenter: parent.verticalCenter
+                                elide: Text.ElideRight
+                                text: playlistEntry.modelData.name
+                                color: Theme.textPrimary
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeSecondary
+                            }
+
+                            Text {
+                                id: playlistSongs
+                                anchors.right: parent.right
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: playlistEntry.modelData.songsText
+                                color: Theme.textMuted
+                                font.family: Theme.fontFamily
+                                font.pixelSize: Theme.fontSizeSmall
+                            }
+                        }
+                    }
+                }
+
+                Text {
+                    objectName: "remoteSyncNoPlaylists"
+                    visible: page.playlists.length === 0
+                    width: parent.width
+                    text: "No playlist or like is synced yet."
+                    color: Theme.textMuted
+                    font.family: Theme.fontFamily
+                    font.pixelSize: Theme.fontSizeSmall
+                }
+            }
+
+            SyncSection {
                 objectName: "remoteSyncConflicts"
                 title: "Conflicts"
 
@@ -264,7 +601,7 @@ Rectangle {
                         required property var modelData
 
                         objectName: "remoteSyncConflict"
-                        width: page.width
+                        width: column.width
                         size: "regular"
                         leading: modelData.icon ? modelData.icon : "alert"
                         title: modelData.name
@@ -283,19 +620,6 @@ Rectangle {
                     font.pixelSize: Theme.fontSizeSmall
                 }
             }
-        }
-    }
-
-    // The question of Stop syncing: its danger button is the only one that acts.
-    ConfirmDialog {
-        id: confirm
-        objectName: "remoteSyncConfirm"
-        property string pending: ""
-        onAnswered: (key) => {
-            const path = confirm.pending
-            confirm.pending = ""
-            if (key === "confirm" && page.backend)
-                page.backend.stopSyncing(path)
         }
     }
 }

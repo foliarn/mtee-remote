@@ -135,6 +135,11 @@ class FakeLibrary:
     def add_watched_folder(self, path: Path) -> str:
         raise NotImplementedError("The fake library has no folder to add.")
 
+    def add_root(self, path: Path) -> LibraryRoot:
+        """Add a folder to the library, as the core's ``add_root`` does (new in plan 145)."""
+        self._roots.append(Path(path))
+        return LibraryRoot(root_id=f"local-{len(self._roots) - 1}", path=Path(path))
+
     def rescan(self, path: Path) -> bool:
         return False
 

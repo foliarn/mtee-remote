@@ -584,21 +584,6 @@ def test_a_like_on_a_server_only_track_syncs(pair: Pair, sources: dict[str, Path
     assert first in pair.a.context.likes.liked_ids()
 
 
-def test_download_only_sends_nothing_and_keeps_the_like_pending(
-    pair: Pair, sources: dict[str, Path]
-) -> None:
-    first = share_one_track(pair, sources)
-    pair.a.context.likes.set_liked([first], True)
-
-    assert sync_likes(pair.a.context, pair.a.store, pair.a.client, send=False) == 0
-    assert pair.a.client.likes()["likes"] == []
-
-    assert sync_likes(pair.a.context, pair.a.store, pair.a.client) == 1
-    assert [entry["item_id"] for entry in pair.a.client.likes()["likes"]] == [
-        item_of(pair.a, first)
-    ]
-
-
 def test_watch_likes_reports_a_plugin_like_and_stops_when_asked(
     pair: Pair, sources: dict[str, Path], qapp: object
 ) -> None:

@@ -534,3 +534,42 @@ def test_a_pass_over_unchanged_files_takes_no_read_lease(
     detected, _queued = push.run()
     assert detected.replacements == 1
     assert set(leases) == {first}, "the hashing and the upload read only the changed file"
+
+
+def test_a_ticked_folder_is_sent_into_its_collection_under_music(
+    push: Push, sources: dict[str, Path]
+) -> None:
+    push.store.save_mapping(FolderMapping(str(push.local), push.root_id, "mixs", ""))
+    track_id = push.add_file("set/new.flac", sources["short"])
+
+    detected, queued = push.run()
+
+    assert (detected.uploads, queued.sent) == (1, 1)
+    (summary,) = push.items()
+    assert push.client.get_item(str(summary["item_id"]))["relative_path"] == "mixs/set/new.flac"
+    link = push.link(track_id)
+    assert link is not None and link["server_path"] == "mixs/set/new.flac"
+
+
+def test_the_bytes_of_the_file_on_its_way_are_reported_to_the_page(
+    push: Push, sources: dict[str, Path]
+) -> None:
+    push.add_file("long.flac", sources["long"])
+    size = sources["long"].stat().st_size
+    heard: list[tuple[str, int, int]] = []
+
+    detect_changes(push.context, push.store, idle_delay_s=0, now=time.time(), job=fake_job())
+    run_queue(
+        push.context,
+        push.store,
+        push.client,
+        fake_job(),
+        chunk_bytes=CHUNK,
+        on_bytes=lambda op_id, sent, total: heard.append((op_id, sent, total)),
+    )
+
+    (op,) = push.ops()
+    assert heard[0] == (op["op_id"], 0, size), "the start is reported"
+    assert heard[-1] == (op["op_id"], size, size), "so is the end"
+    sent = [entry[1] for entry in heard]
+    assert sent == sorted(sent) and len(sent) > 2, "and the chunks between"

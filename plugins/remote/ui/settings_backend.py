@@ -31,7 +31,6 @@ from ..backups import (
 )
 from ..cache import cache_limit_gb, open_cache, set_cache_limit_gb
 from ..connection import ConnectionManager
-from ..direction import BOTH, DOWNLOAD_ONLY, set_sync_direction, sync_direction
 from ..engine import (
     SyncEngine,
     auto_pull_on,
@@ -48,7 +47,7 @@ from ..records import set_travel, travel_rows
 from ..sources import set_stream_level, stream_level
 from ..store import RemoteStore
 from ..tasks import submit
-from .sync_setup_backend import SETUP_DIALOG_ID
+from .backup_backend import BACKUP_DIALOG_ID
 
 _KIND_TEXT = {"desktop": "Windows", "phone": "Phone", "web": "Browser"}
 
@@ -215,22 +214,10 @@ class SettingsBackend(QObject):
         """True once the first match is done; until then the sync is off."""
         return self._context.settings.get(DONE_SETTING, "") == "true"
 
-    @Property(bool, notify=changed)
-    def sendChanges(self) -> bool:  # noqa: N802
-        """True when this computer's changes are sent to the server (direction both ways)."""
-        return sync_direction(self._context) == BOTH
-
-    @Slot(bool)
-    def setSendChanges(self, value: bool) -> None:  # noqa: N802
-        """Send this computer's changes or not; the next pass queues or stops them (plan 141)."""
-        set_sync_direction(self._context, BOTH if value else DOWNLOAD_ONLY)
-        self.changed.emit()
-        self._engine.request_pass()
-
     @Slot()
     def openSetup(self) -> None:  # noqa: N802
-        """Open the sync setup dialog (its three steps)."""
-        self._context.open_dialog(SETUP_DIALOG_ID, "")
+        """Open the backup dialog: tick the library folders to back up (plan 145)."""
+        self._context.open_dialog(BACKUP_DIALOG_ID, "")
 
     @Property(bool, notify=changed)
     def autoPull(self) -> bool:  # noqa: N802
@@ -282,10 +269,10 @@ class SettingsBackend(QObject):
         self.changed.emit()
 
     @Slot(int)
-    def setIdleDelayMinutes(self, minutes: int) -> None:  # noqa: N802
-        """The idle delay in minutes, as the page shows it; stored in seconds."""
+    def setIdleDelaySeconds(self, seconds: int) -> None:  # noqa: N802
+        """The idle delay in seconds, as the page shows it (10 by default, plan 145)."""
         try:
-            set_idle_delay(self._context, minutes * 60)
+            set_idle_delay(self._context, seconds)
         except ValueError as error:
             self._context.notify(str(error))
             return

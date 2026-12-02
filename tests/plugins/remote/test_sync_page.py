@@ -18,7 +18,6 @@ from PySide6.QtCore import QObject, Signal
 from tests.plugins.remote.helpers import FakeLibrary, make_context, track
 from tests.plugins.remote.test_activity import FakeEngine
 
-import mtee.plugins.remote.ui.sync_page_backend as page_module  # pyright: ignore[reportMissingImports]
 from mtee.plugins.api import PluginContext, TabRequest
 from mtee.plugins.remote.activity import (  # pyright: ignore[reportMissingImports]
     CHANGES_ID,
@@ -32,10 +31,6 @@ from mtee.plugins.remote.conflicts import (  # pyright: ignore[reportMissingImpo
     TAB_KIND,
     ConflictFeature,
 )
-from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
-    DIRECTION_KEY,
-    DOWNLOAD_ONLY,
-)
 from mtee.plugins.remote.engine import (  # pyright: ignore[reportMissingImports]
     LAST_SYNC_KEY,
     MANUAL,
@@ -44,7 +39,6 @@ from mtee.plugins.remote.engine import (  # pyright: ignore[reportMissingImports
     set_sync_mode,
 )
 from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.folders import describe  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     CONFLICT_OPEN,
     FolderMapping,
@@ -52,14 +46,15 @@ from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     enqueue,
     insert_conflict,
 )
+from mtee.plugins.remote.ui.backup_backend import (  # pyright: ignore[reportMissingImports]
+    BACKUP_DIALOG_ID,
+    BackupBackend,
+)
 from mtee.plugins.remote.ui.sync_page_backend import (  # pyright: ignore[reportMissingImports]
     SyncPageBackend,
     ago_text,
     counts_text,
     status_text,
-)
-from mtee.plugins.remote.ui.sync_setup_backend import (  # pyright: ignore[reportMissingImports]
-    SETUP_DIALOG_ID,
 )
 
 NOW = datetime(2026, 11, 12, 12, 0, tzinfo=UTC)
@@ -99,7 +94,7 @@ class Page:
 
 
 @pytest.fixture
-def page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Page:
+def page(tmp_path: Path) -> Page:
     music = tmp_path / "music"
     (music / "baile").mkdir(parents=True)
     library = FakeLibrary(
@@ -121,12 +116,9 @@ def page(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Page:
     link = PageLink()
     conflicts = ConflictFeature(context, store, link, lambda: "Studio", lambda: None)
     activity = RemoteActivity(context, store, engine, conflicts, link)
-    backend = SyncPageBackend(context, link, engine, activity, conflicts)
+    backup = BackupBackend(context, link, engine, lambda ids: None)
+    backend = SyncPageBackend(context, link, engine, activity, conflicts, backup)
 
-    def run_inline(_context: object, _label: str, work: Any, done: Any, **_: Any) -> None:
-        done(work(None), None)
-
-    monkeypatch.setattr(page_module, "submit", run_inline)
     return Page(
         context, store, engine, link, conflicts, activity, backend, tabs, dialogs, notices, music
     )
@@ -142,7 +134,7 @@ def test_the_status_says_sync_is_off_until_it_is_set_up() -> None:
         status_text(
             set_up=False, state="connected", busy=False, fetching=False, pending=0, last="", now=NOW
         )
-        == "Sync is off"
+        == "Backup is off"
     )
 
 
@@ -200,7 +192,7 @@ def test_ago_text_reads_each_age() -> None:
 
 
 def test_the_page_reads_the_status_of_the_settings_and_the_engine(page: Page) -> None:
-    assert page.backend.statusText == "Sync is off"
+    assert page.backend.statusText == "Backup is off"
     _set_up(page)
     page.context.settings.set(LAST_SYNC_KEY, datetime.now(UTC).isoformat())
     assert page.backend.statusText == "Last synced just now"
@@ -224,31 +216,25 @@ def test_a_finished_fetch_stores_the_time_of_the_last_sync(page: Page, qapp: obj
 
 
 # -- folders -----------------------------------------------------------------------------
-def test_each_mapping_is_a_folder_row_with_its_server_folder_and_direction(page: Page) -> None:
-    page.context.settings.set_json(ROOTS_KEY, {"roots": {"root-1": "Music"}})
-    page.store.save_mapping(FolderMapping(str(page.music), "root-1", "Incoming", "baile"))
+def test_every_library_folder_is_a_row_ticked_or_not(page: Page) -> None:
+    page.context.settings.set_json(ROOTS_KEY, {"roots": {"root-1": "music"}})
+    page.store.save_mapping(FolderMapping(str(page.music), "root-1", "music", ""))
 
     (row,) = page.backend.folderRows
-    assert row == {
-        "path": str(page.music),
-        "name": "music",
-        "localText": str(page.music / "baile"),
-        "serverText": "Music/Incoming",
-        "direction": "Both ways",
-    }
-    page.context.settings.set(DIRECTION_KEY, DOWNLOAD_ONLY)
-    assert page.backend.folderRows[0]["direction"] == "Server → this computer"
+    assert row["path"] == str(page.music)
+    assert (row["collection"], row["serverPath"], row["ticked"]) == ("music", "music/music", True)
+    assert row["status"] == "Up to date"
+    assert page.backend.backupOn is True
 
 
-def test_the_server_text_of_a_root_without_a_name_is_still_named(page: Page) -> None:
-    page.store.save_mapping(FolderMapping(str(page.music), "root-9", "", ""))
+def test_a_folder_that_is_not_ticked_says_so(page: Page) -> None:
     (row,) = page.backend.folderRows
-    assert row["serverText"] == "a server folder"
-    assert describe(page.store.mappings()[0], {}) == "a server folder"
+    assert (row["ticked"], row["status"], row["isNew"]) == (False, "Not backed up", False)
+    assert page.backend.backupOn is False
 
 
-def test_stop_syncing_removes_the_link_and_tells_the_views(page: Page) -> None:
-    page.store.save_mapping(FolderMapping(str(page.music), "root-1", "", ""))
+def test_stop_syncing_unticks_the_folder_and_tells_the_views(page: Page) -> None:
+    page.store.save_mapping(FolderMapping(str(page.music), "root-1", "music", ""))
     told: list[str] = []
     page.engine.changed.connect(lambda: told.append("engine"))
     page.backend.changed.connect(lambda: told.append("page"))
@@ -256,14 +242,47 @@ def test_stop_syncing_removes_the_link_and_tells_the_views(page: Page) -> None:
     page.backend.stopSyncing(str(page.music))
 
     assert page.store.mappings() == []
-    assert page.backend.folderRows == []
-    assert sorted(told) == ["engine", "page"]
+    assert page.backend.folderRows[0]["ticked"] is False
+    assert "engine" in told
+    assert "page" in told
     assert page.notices == []
 
 
-def test_edit_and_add_open_the_setup_dialog(page: Page) -> None:
+def test_set_up_opens_the_backup_dialog(page: Page) -> None:
     page.backend.openSetup()
-    assert page.dialogs == [SETUP_DIALOG_ID]
+    assert page.dialogs == [BACKUP_DIALOG_ID]
+
+
+def test_the_sending_rows_say_which_song_is_on_its_way(page: Page) -> None:
+    page.engine.sending = [
+        {
+            "opId": "a",
+            "name": "MPH - Barrington.flac",
+            "size": 58_000_000,
+            "state": "sending",
+            "progress": 0.62,
+        },
+        {
+            "opId": "b",
+            "name": "voltage - Trippin.flac",
+            "size": 49_000_000,
+            "state": "waiting",
+            "progress": 0.0,
+        },
+    ]
+
+    first, second = page.backend.sendingRows
+
+    assert (first["percent"], first["detail"]) == (62, "55 MB · 62 %")
+    assert second["detail"] == "47 MB · waiting"
+    assert page.backend.sendingCount == 2
+    assert page.backend.sendingText == "2 songs left · 102 MB"
+
+
+def test_the_last_sync_text_reads_the_stored_time(page: Page) -> None:
+    assert page.backend.lastSyncText == "Not synced yet"
+    page.context.settings.set(LAST_SYNC_KEY, datetime.now(UTC).isoformat())
+    assert page.backend.lastSyncText == "Last synced just now"
 
 
 # -- what syncs ----------------------------------------------------------------------------
@@ -344,11 +363,7 @@ def test_show_all_opens_the_list_of_every_conflict(page: Page) -> None:
 
 
 # -- the actions -----------------------------------------------------------------------
-def test_sync_now_passes_and_fetches_only_when_connected_and_set_up(page: Page) -> None:
-    page.backend.syncNow()
-    assert page.engine.calls == [], "not set up: nothing runs"
-
-    _set_up(page)
+def test_sync_now_passes_and_fetches_only_when_connected(page: Page) -> None:
     page.link.state = "offline"
     page.backend.syncNow()
     assert page.engine.calls == [], "offline: nothing runs"

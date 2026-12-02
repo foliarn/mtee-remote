@@ -81,6 +81,8 @@ _DEFERRED = "deferred"
 _OFFLINE = "offline"
 
 ProgressCallback = Callable[[int, int], None]
+# (operation id, bytes sent, bytes in all) of the file being sent: the Sync page shows its bar.
+BytesCallback = Callable[[str, int, int], None]
 
 
 @dataclass
@@ -147,6 +149,7 @@ class _Op:
     track_id: str | None
     item_id: str | None
     payload: dict[str, Any]
+    on_bytes: Callable[[int, int], None] | None = None  # (sent, total) bytes of the current file
 
 
 # -- detection -----------------------------------------------------------------------------
@@ -448,13 +451,15 @@ def run_queue(
     *,
     chunk_bytes: int = DEFAULT_CHUNK_BYTES,
     on_progress: ProgressCallback | None = None,
+    on_bytes: BytesCallback | None = None,
 ) -> QueueReport:
     """Send the pending operations in order; return what happened to each.
 
-    ``on_progress(index, total)`` runs before each operation. A cancelled job stops between two
-    chunks and raises (``JobCancelledError``); the operation then waits again, with its upload id,
-    so the next run resumes it. A server that cannot be reached ends the run; the operation stays
-    pending and counts one more attempt.
+    ``on_progress(index, total)`` runs before each operation; ``on_bytes(op_id, sent, total)`` runs
+    while an upload sends its bytes (at the start and after each chunk). A cancelled job stops
+    between two chunks and raises (``JobCancelledError``); the operation then waits again, with its
+    upload id, so the next run resumes it. A server that cannot be reached ends the run; the
+    operation stays pending and counts one more attempt.
     """
     report = QueueReport()
     with store.transaction() as conn:
@@ -479,6 +484,8 @@ def run_queue(
         op = _load_op(store, str(row["op_id"]))
         if op is None:
             continue
+        if on_bytes is not None:
+            op.on_bytes = _bytes_reporter(on_bytes, op.op_id)
         if op.track_id is not None and op.track_id in held:
             # A track a conflict waits for keeps its pending row until the person decides.
             continue
@@ -494,6 +501,10 @@ def run_queue(
             break
     report.pending = pending_count(store)
     return report
+
+
+def _bytes_reporter(callback: BytesCallback, op_id: str) -> Callable[[int, int], None]:
+    return lambda sent, total: callback(op_id, sent, total)
 
 
 def pending_count(store: RemoteStore) -> int:
@@ -695,6 +706,8 @@ def _send_chunks(
     size = int(payload["size"])
     expected = payload["fingerprint"]
     stalls = 0
+    if op.on_bytes is not None:
+        op.on_bytes(offset, size)
     while offset < size:
         job.raise_if_cancelled()
         with context.files.read_lease(str(track_id)) as path:
@@ -717,6 +730,8 @@ def _send_chunks(
                     "The server keeps refusing the bytes of this upload.",
                 ) from None
             offset = error.offset
+        if op.on_bytes is not None:
+            op.on_bytes(offset, size)
 
 
 def _committed_item(client: RemoteClient, op: _Op) -> dict[str, Any] | None:

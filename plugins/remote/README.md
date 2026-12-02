@@ -31,56 +31,58 @@ Where things are (MTEE 0.3.0):
   - **Connection**: the server, this computer and its devices.
   - **Playback**: the quality of a track that is not on this computer, the cache size with its
     limit (`Using 1.2 GB of 10 GB`), and **Clear cache**.
-  - **Sync**: the sync mode, Auto pull and the settings that travel. It says **Sync is off** until
-    sync is set up. The folders are on the Sync page.
+  - **Sync**: the sync mode, the idle delay, Auto pull and the settings that travel. The backed up
+    folders are on the Sync page.
   - **Backups**: the backup choices.
 - **Remote** window, the cloud button of the left bar (Alt+4 when it is the fourth window): its
   header has the cog (the Connection tab) and **Sync**. Sync opens the Sync page and, when this
   computer is connected and set up, sends the changes and then fetches the server's. The body is the
   server's folder tree. The foot says whether this computer is connected and what waits; the button
   carries the number of conflicts and blocked changes.
-- **Sync page**, a tab opened by **Sync**: the status line (**Sync is off**, **Syncing · N left**,
-  **Last synced** with the time, **Offline**), **Set up sync…**, **Sync now**, **Apply** in Manual
-  mode, the folders that sync (**Edit**, **Stop syncing**, **+ Add a folder**), the playlists and
-  likes synced, the changes waiting (**Retry failed** when one failed) and the open conflicts. A
-  click opens a conflict; past 50 conflicts, **Show all** lists every one of them.
+- **Sync page**, a tab opened by **Sync** (the button only opens the page): the status line
+  (**Backup is off**, **Syncing · N left**, **Last synced** with the time, **Offline**), **Sync
+  now**, **Apply** in Manual mode, the backed up folders (a box each), the songs being sent, the
+  songs only on the server, the playlists and likes synced, the changes waiting (**Retry failed**
+  when one failed) and the open conflicts. A click opens a conflict; past 50 conflicts, **Show all**
+  lists every one of them.
 - The **bell** of the header lists the conflicts under "Remote conflicts" (Waiting for you), and
   each finished task of the plugin (a sync, a fetch, a backup, a download) leaves one sentence
   there that says what it did, or why it failed. The Tasks window keeps their record.
 
-## Sync (optional)
+## Backup by library folder (optional)
 
-Sync is off until you set it up. It sends this computer's files and changes to the server, and
-brings your other devices' changes here. Nothing of it runs on connect.
+Streaming works as soon as you connect: the server's songs are listed and play from the server.
+Backing up this computer's music is a separate choice, **off by default**. Right after connecting,
+a dialog offers it (**Later** closes it); it is also on the **Sync page**.
 
-To start it, press **Set up sync…** on the **Sync page** (the **Sync** button of the **Remote** window).
-It is also under **Sync is off** in the Sync tab of **Plugins > MTEE Remote**, and on the row
-"<folder> looks like the server's music" when MTEE finds a folder that matches a server folder. The
-dialog has three steps:
+The server has one library root, `music`, which holds *collections*. Each library folder you tick
+is copied to `music/<folder name>/...`, so you never pick a server folder. Two folders with the
+same name get a suffix (`Music`, `Music 2`). Unticking a folder only stops the backup: nothing is
+deleted on the server and the links stay. A library folder added later shows unticked with a
+**New** mark until you tick it or the Sync page has shown it once.
 
-1. **Folders**: each watched folder is paired with a server folder. MTEE suggests the server folder
-   whose paths match the folder's, from the server's list, without reading the audio. **Start with
-   one subfolder** starts the folder at one of its subfolders, so a first run can be tried on a
-   small part of the library.
-2. **Direction**: **Both ways**, or **Server → this computer only**. Download-only sends nothing
-   from this computer: no file is uploaded and no record is pushed. Links, pulls and downloads still
-   happen. **Send this computer's changes** in the Sync tab turns sending on later.
-3. **Compare** matches the tracks by audio and shows the summary. Nothing is sent or downloaded
-   until you press **Start sync** in the summary.
+Before anything is sent, each folder says what the comparison with the server found, from the
+audio hashes (so it works on an empty server and on a full one): **2,924 already on the server · 26
+to send**, with the size. Ticking links what the server already has and queues the rest.
 
-The first **Start sync** reads the server's change journal again from its start, so the play log,
-playlists, track data and settings of your other devices come in at the next fetch. Until sync is
-set up, nothing is uploaded, no records are synced and there are no conflicts; the push pass does
-nothing.
+**One-time tidy.** A server filled by an older version has the songs of a folder loose at the root of
+`music`. When they match a library folder, MTEE offers to move them into `music/<folder name>` with
+server moves: no song is uploaded again, and the links follow the move.
 
-The **first match** links each watched folder to a server folder (the setup dialog, or the Sync
-page, Folders). A mapping can start at a subfolder on either side (**Local subfolder**, **Server
-subfolder**), so a first run can be tried on one small folder before the whole library. MTEE compares the tracks by
-their audio, not by name or tags, and shows a summary before anything moves: **Matched**, **To
-upload**, **Server only**, **Same audio, different file** and **Not matched**. For the same-audio
-group one choice applies to all of them: **This computer wins** (default) gives the server's copies
-this computer's tags, names and folders; **Server wins** does the reverse; **Decide one by one**
-leaves each in Conflicts. When this computer wins and both files hold the same audio bytes, only
+Sync stays automatic and visible: the Sync page lists the songs being sent, with the progress of
+the one on its way, and **Sync now** sends what changed and brings the server's changes at once.
+Server songs never download by themselves: **Only on the server** lists them by collection, with
+**Download** for a song and **Download all** for a collection. A collection with no folder here
+(`vinyles`, say) gets a folder of that name next to your first ticked folder, added to the library
+and ticked.
+
+The first backup reads the server's change journal again from its start, so the play log, playlists,
+track data and settings of your other devices come in at the next fetch. Until a folder is ticked,
+nothing is uploaded, no records are synced and there are no conflicts; the push pass does nothing.
+
+The match compares the tracks by their audio, not by name or tags: **Matched**, **To upload**,
+**Server only**, **Same audio, different file** and **Not matched**. A same-audio pair whose tags
+differ waits in Conflicts. When this computer wins and both files hold the same audio bytes, only
 the tag parts of the file are sent (FLAC, MP3, WAV, AIFF, M4A): the server rebuilds the file from
 them and its own audio, and keeps it only if its SHA-256 equals this computer's; otherwise the whole
 file is sent. A track that waits for a decision is never sent.
@@ -90,7 +92,7 @@ tag edits (a replacement of the same server item), renames and moves (the same i
 path). Files are read only; nothing on this computer is written, moved or deleted. The Sync tab
 of the plugin's page chooses the mode:
 
-- **Auto** (default) sends a change once its file has not changed for the idle delay (120 seconds
+- **Auto** (default) sends a change once its file has not changed for the idle delay (10 seconds
   by default, 0 to 3600 in the setting), checked every 60 seconds and after each library scan.
 - **Manual** only queues the changes, and the Apply pending changes button sends them.
 
@@ -108,24 +110,24 @@ is replaced here only when this computer's copy is still the one that was synced
 conflict is recorded. A move on the server moves the file here. A deletion on the server never
 deletes the local file: it is a conflict.
 
-While the first match runs, the foot of the Remote window says **First sync · comparing with the
-server**. While this computer sends its first changes, it says **Sending · N left**, with the
-uploads still waiting.
+The foot of the Remote window says where the backup stands: **Connected · Backup is off** (the
+**Set up…** button of the header opens the backup dialog), or **Backup on** with a line like
+**Sending 3 songs · last sync 2 min ago**. The cloud icon of the title bar shows a thin progress
+line while songs are sent. Right after you connect for the first time, a dialog offers to back up
+this computer's library folders (all unticked; **Later** closes it).
 
 Freeing space keeps the tracks on the server. For a track that has a copy on the server, the
-Recycle Bin confirmation (Delete, or **Free up space** in the track menu) offers **Remove from this
-computer**, the default: its file goes to the Recycle Bin only when the server copy and the file
+Recycle Bin confirmation (Delete, or **Free up space (keep on server)** in the track menu) offers
+**Delete from this PC**, the default: its file goes to the Recycle Bin only when the server copy and the file
 both still have the SHA-256 of the last sync. The track stays in the library, under the same id,
 and shows as **Server only**. A track that changed since the last sync is skipped and nothing moves.
 **Delete everywhere** (red) sends the file to the Recycle Bin and the server copy to the server
 trash, which the administrator empties. A track that exists only on the server offers only
 **Delete everywhere**. A selection with a track that is on this computer alone gets the Recycle Bin
-confirmation as before. **Make available offline** (track menu, for a Server only track) puts the original back
-in its mapped folder under the same id, checked by its SHA-256; a copy kept from playing it is
-reused. A server folder with no mapping yet asks once where its copies go: pick a watched folder
-(**Where should offline copies go?**), and the whole server folder is kept there, at its server
-path (`<watched folder>/<server path>`). Sync stays off for it: nothing is uploaded and no first match
-runs. Nothing is deleted permanently.
+confirmation as before. **Download to this PC** (track menu, for a Server only track) puts the
+original back in the folder of its collection, at its server path, under the same id, checked by its
+SHA-256; a copy kept from playing it is reused. A collection with no folder here gets one first (see
+above). Nothing is deleted permanently.
 
 **Conflicts** are the cases the sync cannot settle alone. They wait in the bell under "Remote
 conflicts" and in the Conflicts section of the Remote window; the Remote window's button shows how

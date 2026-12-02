@@ -7,17 +7,13 @@ is "build and drop"; Start sync is ``apply_match``.
 
 from __future__ import annotations
 
-import dataclasses
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
 
 import mutagen.flac
-import pytest
 from tests.plugins.remote.conftest import RemoteServer
 from tests.plugins.remote.helpers import (
     FakeLibrary,
-    ThreadJobs,
     copy_of,
     fake_job,
     make_context,
@@ -28,19 +24,11 @@ from tests.plugins.remote.helpers import (
 )
 
 from mtee.plugins.api import PluginContext
-from mtee.plugins.remote.connection import (  # pyright: ignore[reportMissingImports]
-    ConnectionManager,
-)
-from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
-    DOWNLOAD_ONLY,
-    set_sync_direction,
-)
 from mtee.plugins.remote.first_match import (  # pyright: ignore[reportMissingImports]
-    FirstMatchController,
-    MatchReport,
     apply_match,
     build_match,
     owned_tracks,
+    set_up_mappings,
     sync_is_set_up,
 )
 from mtee.plugins.remote.matcher import (  # pyright: ignore[reportMissingImports]
@@ -50,9 +38,6 @@ from mtee.plugins.remote.matcher import (  # pyright: ignore[reportMissingImport
 from mtee.plugins.remote.store import (  # pyright: ignore[reportMissingImports]
     FolderMapping,
     RemoteStore,
-)
-from mtee.plugins.remote.ui.first_match_backend import (  # pyright: ignore[reportMissingImports]
-    FirstMatchBackend,
 )
 
 MakeUser = Callable[[], tuple[str, str]]
@@ -231,33 +216,6 @@ def test_a_subfolder_mapping_matches_only_inside_the_subfolder(
     assert [item.relative_path for item in report.result.server_only] == ["only.flac"]
 
 
-class _NoServerConnection:
-    """A connection with no device held: the trigger asks for one and says so."""
-
-    def client(self) -> None:
-        return None
-
-
-def test_a_connection_does_not_start_the_first_match(tmp_path: Path) -> None:
-    notices: list[str] = []
-    library = FakeLibrary([tmp_path / "Local"], [])
-    context = dataclasses.replace(make_context(tmp_path, library), notify=notices.append)
-    controller = FirstMatchController(
-        context, cast(ConnectionManager, _NoServerConnection()), FirstMatchBackend()
-    )
-    RemoteStore(context).save_mapping(FolderMapping(str(tmp_path / "Local"), "root-1", ""))
-
-    # The first match is no longer triggered by a connection: nothing is asked, nothing runs.
-    assert not hasattr(controller, "on_state")
-    assert not hasattr(controller, "first_connection")
-    assert notices == []
-    assert not sync_is_set_up(context)
-
-    context.settings.set("first_match_done", "true")
-    assert sync_is_set_up(context)
-    assert notices == []
-
-
 def test_a_local_subfolder_owns_only_the_tracks_inside_it(tmp_path: Path) -> None:
     root = tmp_path / "Music"
     inside = root / "baile" / "a.flac"
@@ -329,83 +287,6 @@ def test_apply_match_returns_the_waiting_ids_and_a_second_run_returns_the_same_o
     assert counts_after_second["remote_conflicts"] == 1
 
 
-def run_start_sync(
-    context: PluginContext, report: MatchReport, choice: str, set_up: list[str] | None = None
-) -> tuple[list[tuple[tuple[str, ...], str]], list[str]]:
-    """Press Start sync with ``choice`` in the summary; return the settle calls and the sentences.
-
-    The sentences are what the jobs end with (the notifications of the header), then the notices.
-    """
-    jobs = ThreadJobs()
-    notices: list[str] = []
-    running = dataclasses.replace(
-        context,
-        jobs=cast(Any, jobs),
-        notify=notices.append,
-        run_on_gui=lambda call: call(),
-        refresh_ui=lambda: None,
-        availability_changed=lambda _ids=None: None,
-    )
-    backend = FirstMatchBackend()
-    controller = FirstMatchController(
-        running, cast(ConnectionManager, _NoServerConnection()), backend
-    )
-    settled: list[tuple[tuple[str, ...], str]] = []
-    controller.set_settle(lambda ids, how: settled.append((tuple(ids), how)))
-    if set_up is not None:
-        controller.set_on_set_up(lambda: set_up.append("set up"))
-    backend.show(report, "first")
-    backend.setChoice(choice)
-    backend.startSync()
-    jobs.wait()
-    assert jobs.errors == []
-    return settled, [*jobs.sentences(), *notices]
-
-
-@pytest.mark.parametrize("choice", ["computer", "server"])
-def test_a_side_chosen_for_the_summary_settles_the_waiting_pairs_once(
-    tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser, choice: str
-) -> None:
-    context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
-    with signed_in(remote_server, username, password) as client:
-        report = build_match(context, client, [mapping], fake_job())
-
-    settled, notices = run_start_sync(context, report, choice)
-
-    waiting = conflict_ids(context)
-    assert len(waiting) == 1
-    assert settled == [(tuple(waiting), choice)]
-    assert "1 with the same audio being settled" in notices[-1]
-
-
-def test_later_settles_nothing_and_leaves_the_tags_to_decide(
-    tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser
-) -> None:
-    context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
-    with signed_in(remote_server, username, password) as client:
-        report = build_match(context, client, [mapping], fake_job())
-
-    settled, notices = run_start_sync(context, report, "later")
-
-    assert settled == []
-    assert "1 tags to decide." in notices[-1]
-
-
-def test_no_tags_differ_settles_nothing(
-    tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser
-) -> None:
-    context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
-    with signed_in(remote_server, username, password) as client:
-        report = build_match(context, client, [mapping], fake_job())
-    no_tags = dataclasses.replace(report, result=dataclasses.replace(report.result, tags_differ=()))
-
-    settled, notices = run_start_sync(context, no_tags, "computer")
-
-    assert settled == []
-    assert conflict_ids(context) == []
-    assert "0 tags to decide." in notices[-1]
-
-
 def journal_cursor(context: PluginContext) -> str | None:
     row = (
         RemoteStore(context)
@@ -421,50 +302,26 @@ def set_journal_cursor(context: PluginContext, value: str) -> None:
         conn.execute("INSERT INTO remote_cursors (name, value) VALUES ('journal', ?)", (value,))
 
 
-def test_the_first_start_sync_reads_the_journal_again_from_its_start(
+def test_the_first_backup_reads_the_journal_again_from_its_start(
     tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser
 ) -> None:
     # The catalog left the cursor at the newest change; the records before it were not applied.
     context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
     set_journal_cursor(context, "7")
     with signed_in(remote_server, username, password) as client:
-        report = build_match(context, client, [mapping], fake_job())
-
-    set_up: list[str] = []
-    run_start_sync(context, report, "later", set_up)
+        set_up_mappings(context, RemoteStore(context), client, [mapping], fake_job())
 
     assert journal_cursor(context) == "0"
     assert sync_is_set_up(context)
-    assert set_up == ["set up"], "the views that say Sync is off are told once"
 
 
-def test_a_later_start_sync_keeps_the_journal_cursor(
+def test_a_later_backup_keeps_the_journal_cursor(
     tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser
 ) -> None:
     context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
     context.settings.set("first_match_done", "true")
     set_journal_cursor(context, "7")
     with signed_in(remote_server, username, password) as client:
-        report = build_match(context, client, [mapping], fake_job())
-
-    run_start_sync(context, report, "later")
+        set_up_mappings(context, RemoteStore(context), client, [mapping], fake_job())
 
     assert journal_cursor(context) == "7"
-
-
-def test_download_only_links_and_marks_server_only_but_queues_no_upload(
-    tmp_path: Path, remote_server: RemoteServer, make_user: MakeUser
-) -> None:
-    context, mapping, username, password = scenario(tmp_path, remote_server, make_user)
-    set_sync_direction(context, DOWNLOAD_ONLY)
-    with signed_in(remote_server, username, password) as client:
-        report = build_match(context, client, [mapping], fake_job())
-
-    summary = apply_match(context, report)
-
-    assert summary.queued == 0
-    assert (summary.linked, summary.conflicts, summary.server_items) == (1, 1, 1)
-    conn = context.database.connection()
-    assert conn.execute("SELECT COUNT(*) AS n FROM remote_queue").fetchone()["n"] == 0
-    assert conn.execute("SELECT COUNT(*) AS n FROM remote_links").fetchone()["n"] == 1
-    assert conn.execute("SELECT COUNT(*) AS n FROM remote_server_items").fetchone()["n"] == 1

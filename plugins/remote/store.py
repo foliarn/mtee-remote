@@ -109,6 +109,33 @@ class RemoteStore:
                 (path, size_bytes, mtime_ns, hashes.sha256, hashes.audio_hash),
             )
 
+    # -- server items --------------------------------------------------------------------
+    def server_items(self, root_id: str) -> list[ServerRow]:
+        """The stored server items of one root that the server has hashed, by path.
+
+        These are the catalog rows (every item of the server, linked to a local track or not).
+        """
+        rows = self.connection().execute(
+            "SELECT item_id, root_id, relative_path, size_bytes, sha256, audio_hash, revision,"
+            " metadata_json, updated_at_utc FROM remote_server_items"
+            " WHERE root_id = ? AND sha256 IS NOT NULL ORDER BY relative_path, item_id",
+            (root_id,),
+        )
+        return [
+            ServerRow(
+                item_id=str(row["item_id"]),
+                root_id=str(row["root_id"]),
+                relative_path=str(row["relative_path"]),
+                size_bytes=int(row["size_bytes"]),
+                sha256=str(row["sha256"]),
+                audio_hash=row["audio_hash"],
+                revision=int(row["revision"]),
+                metadata_json=row["metadata_json"],
+                updated_at_utc=str(row["updated_at_utc"]),
+            )
+            for row in rows.fetchall()
+        ]
+
     # -- mappings ------------------------------------------------------------------------
     def mappings(self) -> list[FolderMapping]:
         rows = self.connection().execute(

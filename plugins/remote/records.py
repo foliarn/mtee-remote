@@ -44,7 +44,6 @@ from mtee.plugins.api import (
 )
 
 from .client import ApiError, NetworkError, RemoteClient
-from .direction import DOWNLOAD_ONLY, sync_direction
 from .first_match import sync_is_set_up
 from .store import CONFLICT_OPEN, RemoteStore, insert_conflict, utc_now, write_log
 from .waveforms import layer_of_waveform, waveform_of_layer
@@ -1438,9 +1437,7 @@ def _send_likes(
     return answer
 
 
-def sync_likes(
-    context: PluginContext, store: RemoteStore, client: RemoteClient, *, send: bool = True
-) -> int:
+def sync_likes(context: PluginContext, store: RemoteStore, client: RemoteClient) -> int:
     """Bring the likes of both sides together; return how many changed in this pass.
 
     Three ways, against the items that were agreed at the last sync: an item liked here and not
@@ -1448,8 +1445,7 @@ def sync_likes(
     server when the server still has it; and an item the server changed is applied to the tracks
     here (a server-only track included). An item this computer cannot see (no track for it) is
     never removed by this side, and a server like it cannot apply yet stays pending. A track
-    without an item (a local file that is not on the server) is never sent. With ``send`` False
-    (download-only) nothing is sent: a local change stays pending for the next pass that sends.
+    without an item (a local file that is not on the server) is never sent.
     """
     if not sync_is_set_up(context):
         return 0
@@ -1461,16 +1457,15 @@ def sync_likes(
     union = liked_here | server | synced
     state = {item: _local_state(store, item, liked_here) for item in union}
     changed = 0
-    if send:
-        add = sorted(item for item in liked_here if item not in synced and item not in server)
-        remove = sorted(item for item in synced if state[item] is False and item in server)
-        if add or remove:
-            base = revision if type(revision) is int else None
-            answer = _send_likes(client, base, add, remove)
-            if answer is not None:
-                server = _likes_of(answer)
-            changed += sum(1 for item in add if item in server)
-            changed += sum(1 for item in remove if item not in server)
+    add = sorted(item for item in liked_here if item not in synced and item not in server)
+    remove = sorted(item for item in synced if state[item] is False and item in server)
+    if add or remove:
+        base = revision if type(revision) is int else None
+        answer = _send_likes(client, base, add, remove)
+        if answer is not None:
+            server = _likes_of(answer)
+        changed += sum(1 for item in add if item in server)
+        changed += sum(1 for item in remove if item not in server)
     to_like: list[str] = []
     to_unlike: list[str] = []
     for item in sorted(union):
@@ -1553,10 +1548,8 @@ def pull_records(
         with _guarded(store, "The playlists"):
             sync_playlists(context, store, client)
     if "likes" in kinds:
-        # In download-only mode the likes of this computer are not sent (plan 141).
-        send = sync_direction(context) != DOWNLOAD_ONLY
         with _guarded(store, "The likes"):
-            sync_likes(context, store, client, send=send)
+            sync_likes(context, store, client)
     for item_id in sorted(items):
         with _guarded(store, "The track data"):
             pull_track_data(context, store, client, item_id)

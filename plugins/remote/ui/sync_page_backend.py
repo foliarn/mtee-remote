@@ -1,16 +1,15 @@
-"""What the Sync page reads and calls (plan 143, E2b): a ``QObject`` over the sync engine.
+"""What the Sync page reads and calls (plans 143 and 145): a ``QObject`` over the sync engine.
 
-The page is the plugin's tab ``remote.sync``: the status of the sync, the folders that sync (Edit
-and Stop syncing), what syncs (the playlists and the likes), the changes waiting and the conflicts.
-The rows of the changes and the conflicts are the models of ``activity.RemoteActivity``, read here
-without a second query. Stop syncing removes a folder link in a job. QML names are camel case, as
-Qt requires (``# noqa: N802``). Graphical thread only, except the job.
+The page is the plugin's tab ``remote.sync``: the status and Sync now, the backed up folders
+(``backup``, the ``BackupBackend`` of the dialog: tick and untick), the songs being sent, the songs
+that are only on the server, the playlists and the likes, and the conflicts. The rows of the
+changes and the conflicts are the models of ``activity.RemoteActivity``, read here without a second
+query. QML names are camel case, as Qt requires (``# noqa: N802``). Graphical thread only.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
@@ -23,43 +22,20 @@ from ..activity import (
     SYNC_OFF_ID,
     UP_TO_DATE_ID,
     RemoteActivity,
+    ago_text,
 )
 from ..conflicts import ConflictFeature
-from ..direction import BOTH, sync_direction
 from ..engine import CONNECTED, MANUAL, SyncEngine, last_sync, sync_mode
 from ..first_match import sync_is_set_up
+from ..offload import format_size
 from ..push import failed_count
-from ..store import FolderMapping, RemoteStore
-from ..tasks import submit
-from .sync_setup_backend import SETUP_DIALOG_ID, server_root_names
+from ..store import RemoteStore
+from .backup_backend import BACKUP_DIALOG_ID, BackupBackend
 
-UNNAMED_SERVER = "a server folder"
-BOTH_TEXT = "Both ways"
-SERVER_ONLY_TEXT = "Server → this computer"
+SENDING_SHOWN = 50
 # The rows of the changes list that say a state, not a change. The folder suggestion stays: it is
 # the one call to set sync up that the page shows while sync is off.
 NOT_CHANGES = (SYNC_OFF_ID, UP_TO_DATE_ID)
-
-
-def ago_text(value: str, now: datetime) -> str:
-    """'5 min ago' for a stored UTC time; empty when the time cannot be read."""
-    try:
-        when = datetime.fromisoformat(value)
-    except ValueError:
-        return ""
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=UTC)
-    seconds = max(0.0, (now - when).total_seconds())
-    if seconds < 60:
-        return "just now"
-    if seconds < 3600:
-        return f"{int(seconds // 60)} min ago"
-    if seconds < 86400:
-        return f"{int(seconds // 3600)} h ago"
-    days = int(seconds // 86400)
-    if days < 30:
-        return "1 day ago" if days == 1 else f"{days} days ago"
-    return f"on {when:%Y-%m-%d}"
 
 
 def status_text(
@@ -78,7 +54,7 @@ def status_text(
     Fetching, Connecting, then the time of the last sync (or that there was none).
     """
     if not set_up:
-        return "Sync is off"
+        return "Backup is off"
     if state == "disconnected":
         return "Not connected"
     if state in ("offline", "error"):
@@ -103,11 +79,6 @@ def counts_text(playlists: int, likes: int) -> str:
     )
 
 
-def _server_text(root_names: dict[str, str], mapping: FolderMapping) -> str:
-    name = root_names.get(mapping.server_root_id, UNNAMED_SERVER)
-    return f"{name}/{mapping.server_subpath}" if mapping.server_subpath else name
-
-
 class SyncPageBackend(QObject):
     """The backend of ``ui/sync_page.qml``: the status, the folders, the counts and the lists."""
 
@@ -120,8 +91,10 @@ class SyncPageBackend(QObject):
         engine: SyncEngine,
         activity: RemoteActivity,
         conflicts: ConflictFeature,
+        backup: BackupBackend,
     ) -> None:
         super().__init__()
+        self._backup = backup
         self._context = context
         self._connection = connection
         self._engine = engine
@@ -129,6 +102,8 @@ class SyncPageBackend(QObject):
         self._conflicts = conflicts
         self._store = RemoteStore(context)
         engine.changed.connect(self.changed.emit)
+        engine.sending_changed.connect(self.changed.emit)
+        backup.changed.connect(self.changed.emit)
         connection.changed.connect(self.changed.emit)
         connection.stateChanged.connect(lambda _state: self.changed.emit())
         # The activity's models are read again on the same signal; the page follows their rows.
@@ -160,8 +135,8 @@ class SyncPageBackend(QObject):
 
     @Property(bool, notify=changed)
     def canSync(self) -> bool:  # noqa: N802
-        """Sync now: connected, set up, and nothing running."""
-        return self._is_connected() and self._set_up() and not self._is_busy()
+        """Sync now: connected and nothing running (a fetch also works while backup is off)."""
+        return self._is_connected() and not self._is_busy()
 
     @Property(str, notify=changed)
     def statusText(self) -> str:  # noqa: N802
@@ -188,22 +163,111 @@ class SyncPageBackend(QObject):
     def canRetry(self) -> bool:  # noqa: N802
         return failed_count(self._store) > 0
 
-    # -- folders, playlists and likes ------------------------------------------------------
+    # -- the folders ------------------------------------------------------------------------
+    @Property(QObject, constant=True)
+    def backup(self) -> QObject:
+        """The backup backend: folder rows, tick and untick, tidy, the songs only on the server."""
+        return self._backup
+
+    @Property(bool, notify=changed)
+    def backupOn(self) -> bool:  # noqa: N802
+        return bool(self._store.mappings())
+
     @Property(list, notify=changed)
     def folderRows(self) -> list[dict[str, Any]]:  # noqa: N802
-        """One row per folder that syncs: this folder, its server folder, the direction."""
-        names = server_root_names(self._context)
-        direction = BOTH_TEXT if sync_direction(self._context) == BOTH else SERVER_ONLY_TEXT
-        return [
+        """Every library folder, ticked or not (see ``BackupBackend.folders`` for the keys)."""
+        return list(self._backup_rows())
+
+    def _backup_rows(self) -> list[dict[str, Any]]:
+        rows = self._backup.property("folders")
+        return list(rows) if isinstance(rows, list) else []
+
+    @Slot()
+    def markFoldersSeen(self) -> None:  # noqa: N802
+        """The page showed the folders: a new one is not new any more."""
+        self._backup.markFoldersSeen()
+
+    # -- the songs being sent ------------------------------------------------------------------
+    @Property(list, notify=changed)
+    def sendingRows(self) -> list[dict[str, Any]]:  # noqa: N802
+        """The songs waiting to be sent, the one on its way first (at most 50).
+
+        Each row: ``name``, ``size``, ``sizeText``, ``state`` (``sending`` or ``waiting``),
+        ``progress`` (0 to 1), ``percent`` and ``detail`` ("58 MB · 62 %" or "61 MB · waiting").
+        """
+        rows: list[dict[str, Any]] = []
+        for row in self._engine.sending_rows(SENDING_SHOWN):
+            size_text = format_size(row["size"]) if row["size"] else ""
+            if row["state"] == "sending":
+                percent = round(row["progress"] * 100)
+                detail = f"{size_text} · {percent} %" if size_text else f"{percent} %"
+            else:
+                percent = 0
+                detail = f"{size_text} · waiting" if size_text else "waiting"
+            rows.append({**row, "sizeText": size_text, "percent": percent, "detail": detail})
+        return rows
+
+    @Property(int, notify=changed)
+    def sendingCount(self) -> int:  # noqa: N802
+        """The songs waiting to be sent, the one on its way included."""
+        return self._engine.sending_totals()[0]
+
+    @Property(str, notify=changed)
+    def sendingText(self) -> str:  # noqa: N802
+        """'3 songs left · 168 MB', or empty when nothing waits."""
+        count, size = self._engine.sending_totals()
+        if not count:
+            return ""
+        noun = "song" if count == 1 else "songs"
+        text = f"{count:,} {noun} left"
+        return f"{text} · {format_size(size)}" if size else text
+
+    @Property(str, notify=changed)
+    def lastSyncText(self) -> str:  # noqa: N802
+        """'Last synced 2 min ago', or 'Not synced yet'."""
+        last = last_sync(self._context)
+        ago = ago_text(last, datetime.now(UTC)) if last else ""
+        return f"Last synced {ago}" if ago else "Not synced yet"
+
+    # -- playlists and likes ----------------------------------------------------------------------
+    @Property(list, notify=changed)
+    def playlistRows(self) -> list[dict[str, Any]]:  # noqa: N802
+        """The playlists that sync, then the likes: ``name``, ``songs``, ``songsText``, ``kind``."""
+        return self._playlist_rows()
+
+    def _playlist_rows(self) -> list[dict[str, Any]]:
+        synced = {
+            str(row["local_playlist_id"])
+            for row in self._store.connection().execute(
+                "SELECT local_playlist_id FROM remote_playlists"
+            )
+        }
+        rows: list[dict[str, Any]] = [
             {
-                "path": mapping.local_root_path,
-                "name": Path(mapping.local_root_path).name,
-                "localText": str(mapping.local_folder),
-                "serverText": _server_text(names, mapping),
-                "direction": direction,
+                "name": info.name,
+                "songs": info.entry_count,
+                "songsText": _songs(info.entry_count),
+                "kind": "playlist",
             }
-            for mapping in self._store.mappings()
+            for info in self._context.playlists.list()
+            if info.playlist_id in synced
         ]
+        likes = self._store.connection().execute("SELECT COUNT(*) AS n FROM remote_likes_synced")
+        liked = int(likes.fetchone()["n"])
+        if liked or rows:
+            rows.append(
+                {"name": "Likes", "songs": liked, "songsText": _songs(liked), "kind": "likes"}
+            )
+        return rows
+
+    @Property(str, notify=changed)
+    def playlistsText(self) -> str:  # noqa: N802
+        """'10 playlists and likes · 496 songs' for the fold's header."""
+        rows = self._playlist_rows()
+        playlists = sum(1 for row in rows if row["kind"] == "playlist")
+        songs = sum(int(row["songs"]) for row in rows)
+        noun = "playlist" if playlists == 1 else "playlists"
+        return f"{playlists:,} {noun} and likes · {_songs(songs)}"
 
     @Property(str, notify=changed)
     def countsText(self) -> str:  # noqa: N802
@@ -228,12 +292,12 @@ class SyncPageBackend(QObject):
     # -- actions -------------------------------------------------------------------------
     @Slot()
     def openSetup(self) -> None:  # noqa: N802
-        """Set up sync, add a folder or edit one: the setup dialog, pre-filled with the links."""
-        self._context.open_dialog(SETUP_DIALOG_ID, "")
+        """Open the backup dialog: tick the library folders to back up."""
+        self._context.open_dialog(BACKUP_DIALOG_ID, "")
 
     @Slot()
     def syncNow(self) -> None:  # noqa: N802
-        """Send what changed and get the server's changes: the same as the window's Sync button."""
+        """Send what changed and get the server changes: a quick pass, then a fetch."""
         if not self.canSync:
             return
         self._engine.fetch_now()
@@ -255,18 +319,9 @@ class SyncPageBackend(QObject):
 
     @Slot(str)
     def stopSyncing(self, path: str) -> None:  # noqa: N802
-        """Remove the link of a folder; its files stay here and on the server (asked first)."""
-        store = self._store
-        submit(
-            self._context,
-            "Stopping the sync of a folder",
-            lambda _job: store.remove_mapping(path),
-            self._on_stopped,
-            visible=False,
-        )
+        """Untick a folder: only its mapping goes; its files and the server's copies stay."""
+        self._backup.setTicked(path, False)
 
-    def _on_stopped(self, _result: None, error: BaseException | None) -> None:
-        if error is not None:
-            self._context.notify(str(error) or type(error).__name__)
-        # The window, the settings and this page read the links again (the engine's change).
-        self._engine.changed.emit()
+
+def _songs(count: int) -> str:
+    return f"{count:,} song" if count == 1 else f"{count:,} songs"

@@ -1,13 +1,14 @@
 """The Remote activity: the tool window of the left dock (plan 143, E2a).
 
 The window has a header and a body. The header has the cog (the plugin's Connection page) and
-**Sync**: it opens the Sync page (its own tab), and when this computer is connected and sync is set
-up, it also runs one pass of the engine that sends and a fetch of the changes of the other devices.
+**Sync**: it only opens the Sync page (its own tab); the page has Sync now, which runs one pass of
+the engine that sends and a fetch of the changes of the other devices (plan 145).
 The body is the server folder tree (``explorer.ServerFolders``, a section of this activity).
 
-The foot is one line, and only when something needs it: Not connected, Offline, the first match
-running, the conflicts that wait, or a send in progress with the uploads left.
-Connected and idle, the foot is empty. The window badge is the open conflicts plus the blocked
+The foot says where the backup stands: Not connected, Offline, or "Connected · Backup is off" (with
+the header's "Set up…" button, which opens the backup dialog); with backup on, "Backup on" and a
+line with the songs being sent and the last sync. The conflicts that wait come first.
+The window badge is the open conflicts plus the blocked
 operations.
 
 The row models of the Changes, Conflicts, Backups and Activity log lists stay here, rebuilt by
@@ -36,12 +37,12 @@ from mtee.plugins.api import (
 from .backups import backup_rows
 from .conflicts import MORE_ID, ConflictFeature
 from .connection import OFFLINE_TEXT, conflicts_text
-from .engine import CONNECTED, MANUAL, SyncEngine, SyncLink, sync_mode
-from .first_match import FirstMatchController, sync_is_set_up
+from .engine import CONNECTED, MANUAL, SyncEngine, SyncLink, last_sync, sync_mode
+from .first_match import sync_is_set_up
 from .push import BLOCKED, PENDING, failed_count
 from .store import RemoteStore
-from .suggest import Suggestion, strong, suggest_mappings
 from .tasks import submit
+from .ui.backup_backend import BACKUP_DIALOG_ID
 
 ACTIVITY_ID = "remote"
 ACTIVITY_TITLE = "Remote"
@@ -68,16 +69,37 @@ SYNC_OFF_ROW = {
     "id": SYNC_OFF_ID,
     "name": "Sync is off. Set it up on the Sync page.",
 }
-# The row that suggests a watched folder for the server's music (plan 141, idea 2).
-SUGGEST_ID = "suggest"
 SETTINGS_ACTION_ID = "settings"
 SETTINGS_PAGE = "connection"
 SYNC_ACTION_ID = "sync"
 SYNC_LABEL = "Sync"
 NOT_CONNECTED_TEXT = "Not connected"
 WARNING_STATES = ("offline", "error")
-FIRST_SYNC_TEXT = "First sync · comparing"
-SYNCING_TEXT = "Syncing · {count:,} left"
+SET_UP_ACTION_ID = "set_up"
+SET_UP_LABEL = "Set up…"
+BACKUP_OFF_TEXT = "Connected · Backup is off"
+BACKUP_ON_TEXT = "Backup on"
+
+
+def ago_text(value: str, now: datetime) -> str:
+    """'5 min ago' for a stored UTC time; empty when the time cannot be read."""
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        return ""
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)
+    seconds = max(0.0, (now - when).total_seconds())
+    if seconds < 60:
+        return "just now"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min ago"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)} h ago"
+    days = int(seconds // 86400)
+    if days < 30:
+        return "1 day ago" if days == 1 else f"{days} days ago"
+    return f"on {when:%Y-%m-%d}"
 
 
 class ActivityLink(SyncLink, Protocol):
@@ -97,14 +119,12 @@ class RemoteActivity:
         engine: SyncEngine,
         conflicts: ConflictFeature,
         link: ActivityLink,
-        first_match: FirstMatchController | None = None,
     ) -> None:
         self._context = context
         self._store = store
         self._engine = engine
         self._conflicts = conflicts
         self._link = link
-        self._first_match = first_match
         self._models: dict[str, PluginRowsModel] = {
             CHANGES_ID: PluginRowsModel(),
             CONFLICTS_ID: PluginRowsModel(),
@@ -116,11 +136,7 @@ class RemoteActivity:
         self._backups_read_at: datetime | None = None
         self._reading_backups = False
         # The values the core showed on its last refresh; a change asks for a new one.
-        self._shown: tuple[int, int, int, bool, bool] | None = None
-        # The folder suggestions, read in a job while sync is off; keyed by the server's song count.
-        self._suggestions: list[Suggestion] = []
-        self._suggest_key: int | None = None
-        self._suggesting = False
+        self._shown: tuple[int, int, int, bool, bool, bool] | None = None
 
     def contributions(self) -> Sequence[Contribution]:
         """The window: its header actions and foot. Its body is the folder section (explorer)."""
@@ -131,6 +147,14 @@ class RemoteActivity:
                 ACTIVITY_ICON,
                 actions=(
                     PaneAction(SETTINGS_ACTION_ID, "Settings", "settings", self._open_settings),
+                    PaneAction(
+                        SET_UP_ACTION_ID,
+                        "Choose the folders to back up",
+                        "cloud",
+                        self._open_backup,
+                        label=SET_UP_LABEL,
+                        visible=self._offers_set_up,
+                    ),
                     PaneAction(
                         SYNC_ACTION_ID,
                         "Sync",
@@ -154,7 +178,6 @@ class RemoteActivity:
     def refresh(self) -> None:
         """Read the row models again; a backup list older than ten minutes is read again too."""
         conn = self._store.connection()
-        self._read_suggestions_if_due()
         self._models[CHANGES_ID].replace(self._change_rows())
         self._models[CONFLICTS_ID].replace(self._conflict_rows())
         self._models[BACKUPS_ID].replace(self._backup_rows())
@@ -168,10 +191,15 @@ class RemoteActivity:
             self._blocked(),
             self._is_manual(),
             self._has_failed(),
+            self._offers_set_up(),
         )
         if state != self._shown:
             self._shown = state
             self._context.refresh_ui()
+
+    def refresh_foot(self) -> None:
+        """Say the foot again (the sends moved); the lists and the counts are left alone."""
+        self._foot.replace(self._foot_rows())
 
     # -- counts and buttons (read by the core on refresh_ui) --------------------------------
     def _queued(self) -> int:
@@ -204,56 +232,27 @@ class RemoteActivity:
     def _is_manual(self) -> bool:
         return sync_mode(self._context) == MANUAL
 
+    def _backup_on(self) -> bool:
+        return bool(self._store.mappings())
+
+    def _offers_set_up(self) -> bool:
+        """The header's Set up… button: connected, and no library folder is backed up yet."""
+        return self._link.state == CONNECTED and not self._backup_on()
+
+    def _open_backup(self) -> None:
+        """Set up…: the backup dialog, where the library folders are ticked."""
+        self._context.open_dialog(BACKUP_DIALOG_ID, "")
+
     def _open_settings(self) -> None:
         """The cog: the plugin's Connection page."""
         self._context.open_plugin_page(SETTINGS_PAGE)
 
     def _on_sync(self) -> None:
-        """The Sync button: open the Sync page, then sync when this computer can.
+        """The Sync button of the window: it only opens the Sync page (plan 145).
 
-        The page says what is missing (Offline, Not connected, Set up sync), so nothing is announced
-        here. Connected and set up, ``fetch_now`` sends what changed (a quick pass) and brings the
-        server's changes.
+        The page has Sync now, which sends what changed and brings the server's changes.
         """
         self._context.open_tab(SYNC_PAGE_KIND, "")
-        if self._link.state != CONNECTED or not sync_is_set_up(self._context):
-            return
-        self._engine.fetch_now()
-
-    def _server_count(self) -> int:
-        row = self._store.connection().execute("SELECT COUNT(*) AS n FROM remote_server_items")
-        return int(row.fetchone()["n"])
-
-    def _read_suggestions_if_due(self) -> None:
-        """Read the folder suggestions in a job while sync is off, once the server's songs changed.
-
-        ``refresh`` runs on the graphical thread, so the scan of the watched folders never runs
-        there: the job reads, and its callback refreshes the rows.
-        """
-        if sync_is_set_up(self._context):
-            self._suggestions = []
-            return
-        key = self._server_count()
-        if self._suggesting or key == self._suggest_key:
-            return
-        self._suggesting = True
-        self._suggest_key = key
-        context = self._context
-        store = self._store
-        submit(
-            context,
-            "Looking for the server's folders",
-            lambda _job: suggest_mappings(context, store),
-            self._on_suggested,
-            visible=False,
-        )
-
-    def _on_suggested(self, result: list[Suggestion] | None, error: BaseException | None) -> None:
-        self._suggesting = False
-        if error is not None or result is None:
-            return
-        self._suggestions = result
-        self.refresh()
 
     def set_backups(self, raw: Sequence[dict[str, Any]]) -> None:
         """Keep the server's backup list (newest first, as the server sends it) and show it."""
@@ -278,18 +277,7 @@ class RemoteActivity:
         ).fetchall()
         if not found:
             if not sync_is_set_up(self._context):
-                # A strong suggestion comes first: one row, before the sync-off sentence.
-                waiting: list[dict[str, Any]] = []
-                for suggestion in strong(self._suggestions)[:1]:
-                    waiting.append(
-                        {
-                            "id": SUGGEST_ID,
-                            "name": f"{suggestion.local_name} looks like the server's music"
-                            " · Set up sync",
-                        }
-                    )
-                waiting.append(dict(SYNC_OFF_ROW))
-                return waiting
+                return [dict(SYNC_OFF_ROW)]
             return [{"id": UP_TO_DATE_ID, "name": UP_TO_DATE, "icon": "check", "tone": "secondary"}]
         total = int(
             conn.execute(
@@ -311,27 +299,35 @@ class RemoteActivity:
         return rows
 
     def _foot_rows(self) -> list[dict[str, Any]]:
-        """The one line the window says when something needs it; no line when idle and connected.
+        """What the foot says (plan 145): the state of the connection and of the backup.
 
-        The first that applies wins: Not connected, Offline (or an error), the conflicts that wait,
-        the first match running, then a send in progress with the uploads left. The line stays
-        short: the dock is 220 px wide at least.
+        Not connected and Offline stand alone. Connected, the conflicts that wait come first, then
+        "Connected · Backup is off", or "Backup on" with the songs being sent and the last sync.
+        The lines stay short: the dock is 220 px wide at least.
         """
         state = self._link.state
         if state == "disconnected":
             return [{"text": NOT_CONNECTED_TEXT, "tone": "muted"}]
         if state in WARNING_STATES:
             return [{"text": OFFLINE_TEXT, "tone": "warning"}]
+        rows: list[dict[str, Any]] = []
         conflicts = self._conflicts.open_count()
         if conflicts:
-            return [{"text": conflicts_text(conflicts), "tone": "warning"}]
-        if self._first_match is not None and self._first_match.running:
-            return [{"text": FIRST_SYNC_TEXT, "tone": "muted"}]
-        # The engine is sending the queue now: the uploads that wait are counted here.
-        waiting = self._engine.pending
-        if self._engine.busy and waiting > 0:
-            return [{"text": SYNCING_TEXT.format(count=waiting), "tone": "secondary"}]
-        return []
+            rows.append({"text": conflicts_text(conflicts), "tone": "warning"})
+        if not self._backup_on():
+            rows.append({"text": BACKUP_OFF_TEXT, "tone": "muted"})
+            return rows
+        rows.append({"text": BACKUP_ON_TEXT, "tone": "secondary"})
+        rows.append({"text": self._backup_line(), "tone": "muted"})
+        return rows
+
+    def _backup_line(self) -> str:
+        """'Sending 3 songs · last sync 2 min ago', or 'Up to date · last sync …'."""
+        songs, _size = self._engine.sending_totals()
+        lead = f"Sending {songs:,} song{'' if songs == 1 else 's'}" if songs else "Up to date"
+        last = last_sync(self._context)
+        ago = ago_text(last, datetime.now(UTC)) if last else ""
+        return f"{lead} · last sync {ago}" if ago else lead
 
     def _titles(self, track_ids: Sequence[str]) -> dict[str, str]:
         ids = list(dict.fromkeys(track_ids))

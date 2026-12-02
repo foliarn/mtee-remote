@@ -104,6 +104,7 @@ class ConnectionManager(QObject):
         self._timer.setInterval(CHECK_INTERVAL_MS)
         self._timer.timeout.connect(self._tick)
         self._open_conflicts: Callable[[], int] = lambda: 0
+        self._sending: Callable[[], tuple[float, str] | None] | None = None
 
     def set_open_conflicts(self, count: Callable[[], int]) -> None:
         """The function that counts the conflicts waiting for the person (the status shows it)."""
@@ -451,15 +452,26 @@ class ConnectionManager(QObject):
             self.stateChanged.emit(state)
         self.changed.emit()
 
+    def set_sending(self, sending: Callable[[], tuple[float, str] | None]) -> None:
+        """Give the function that says how far the current sends are: ``(progress, sentence)``."""
+        self._sending = sending
+
     def _show_status(self) -> None:
         status = self._context.status_item
         waiting = self._open_conflicts()
+        # The sends of the current batch give the icon its progress line (plan 145).
+        sending = (
+            self._sending() if self._sending is not None and self._state == "connected" else None
+        )
+        more: dict[str, Any] = {} if sending is None else {"progress": sending[0]}
         if waiting:
             # Conflicts wait for the person: they take the status text, whatever the link state.
             text = conflicts_text(waiting)
-            status.update(text, "warning", tooltip=text, icon="alert")
+            status.update(text, "warning", tooltip=text, icon="alert", **more)
             return
-        if self._state == "connected":
+        if self._state == "connected" and sending is not None:
+            status.update("Sending", "secondary", tooltip=sending[1], icon="cloud", **more)
+        elif self._state == "connected":
             status.update(
                 "Connected",
                 "neutral",

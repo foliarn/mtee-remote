@@ -33,13 +33,12 @@ from tests.plugins.remote.helpers import FakeLibrary, press
 from tests.plugins.remote.records_helpers import make_sync_context, new_device_id
 
 from mtee.app import _shutdown
-from mtee.plugins.api import SettingsPage, StatusItem  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote import create  # pyright: ignore[reportMissingImports]
-from mtee.plugins.remote.direction import (  # pyright: ignore[reportMissingImports]
-    BOTH,
-    DOWNLOAD_ONLY,
-    sync_direction,
+from mtee.plugins.api import (  # pyright: ignore[reportMissingImports]
+    PluginDialog,
+    SettingsPage,
+    StatusItem,
 )
+from mtee.plugins.remote import create  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.first_match import DONE_SETTING  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.ui import (  # pyright: ignore[reportMissingImports]
     settings_backend,
@@ -95,10 +94,10 @@ def test_connection_tab_shows_the_server_and_this_computer_groups(
         _shutdown(runtime)
 
 
-def test_sync_tab_has_the_pull_settings_the_idle_delay_in_minutes_and_the_travel_switches(
+def test_sync_tab_has_the_pull_settings_the_idle_delay_in_seconds_and_the_travel_switches(
     qapp: object, tmp_path: Path
 ) -> None:
-    """Plan 126.4: Auto pull, Download new server tracks, Fetch, and the idle delay in minutes."""
+    """Plan 126.4: Auto pull, Download new server tracks, Fetch, and the idle delay in seconds."""
     runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
     try:
         window = window_of(runtime)
@@ -110,13 +109,13 @@ def test_sync_tab_has_the_pull_settings_the_idle_delay_in_minutes_and_the_travel
         for expected in (
             "Auto pull",
             "Download new server tracks",
-            "File idle delay (minutes)",
+            "File idle delay (seconds)",
         ):
             assert expected in texts, expected
-        assert "File idle delay (seconds)" not in texts
+        assert "File idle delay (minutes)" not in texts
         assert need_item(window, "remoteAutoPull").property("checked") is False
         assert need_item(window, "remoteDownloadNew").property("checked") is False
-        assert need_item(window, "remoteIdleDelay").property("value") == 2
+        assert need_item(window, "remoteIdleDelay").property("value") == 10
         # The folder editor, Compare and Fetch are not on this tab any more (plan 143, E2b): the
         # Sync page has the folders, Sync now and the changes waiting.
         for retired in ("remoteFolders", "remoteGroupFolders", "remoteCompare", "remoteFetch"):
@@ -176,32 +175,20 @@ def test_the_sync_note_shows_until_the_first_match_is_done(qapp: object, tmp_pat
         _shutdown(runtime)
 
 
-def test_the_sync_tab_offers_the_setup_then_the_send_switch_once_set_up(
-    qapp: object, tmp_path: Path
-) -> None:
-    """Plan 141: Set up sync while sync is off; then Send this computer's changes, both ways."""
+def test_the_sync_tab_offers_the_setup_until_sync_is_set_up(qapp: object, tmp_path: Path) -> None:
+    """Plan 145: Set up while backup is off; once set up the offer goes and there is no switch."""
     runtime = start_app(tmp_path / "data", (PLUGIN_DIR,), ("remote",))
     try:
         window = window_of(runtime)
         _open_tab(runtime, window, "sync")
         assert need_item(window, "remoteSetupSync").isVisible() is True
-        assert need_item(window, "remoteSendChanges").isVisible() is False
 
         backend = need_item(window, "remoteSettingsSync").property("backend")
         backend._context.settings.set(DONE_SETTING, "true")
         backend.changed.emit()
         settle(runtime)
         assert need_item(window, "remoteSetupSync").isVisible() is False
-        send = need_item(window, "remoteSendChanges")
-        assert send.isVisible() is True
-        assert send.property("checked") is True
-
-        backend.setSendChanges(False)
-        settle(runtime)
-        assert sync_direction(backend._context) == DOWNLOAD_ONLY
-        assert need_item(window, "remoteSendChanges").property("checked") is False
-        backend.setSendChanges(True)
-        assert sync_direction(backend._context) == BOTH
+        assert not hasattr(backend, "sendChanges"), "no direction any more: files are backed up"
     finally:
         _shutdown(runtime)
 
@@ -269,13 +256,18 @@ def test_the_plugin_page_has_no_activity_tab(qapp: object, tmp_path: Path) -> No
         _shutdown(runtime)
 
 
-def test_the_plugin_contributes_no_header_status_item_and_no_activity_page(tmp_path: Path) -> None:
-    """Plan 144 W1f: the header cloud icon is gone; the conflicts stay in the bell and the badge."""
+def test_the_plugin_contributes_a_cloud_status_item_and_the_four_settings_pages(
+    tmp_path: Path,
+) -> None:
+    """Plan 145: the title bar shows the cloud icon; the backup dialog is declared."""
     context, _ = make_sync_context(tmp_path, FakeLibrary([], []), new_device_id())
     service = create(context)
     try:
         contributions = service.contributions()
-        assert [item for item in contributions if isinstance(item, StatusItem)] == []
+        statuses = [item for item in contributions if isinstance(item, StatusItem)]
+        assert [(item.item_id, item.icon) for item in statuses] == [("cloud", "cloud")]
+        dialogs = [item.dialog_id for item in contributions if isinstance(item, PluginDialog)]
+        assert dialogs == ["backup"]
         pages = [item.page_id for item in contributions if isinstance(item, SettingsPage)]
         assert pages == ["connection", "playback", "sync", "backups"]
     finally:

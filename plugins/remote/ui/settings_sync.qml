@@ -14,13 +14,12 @@ Column {
     property var workspace
     property var backend
     readonly property string syncMode: backend ? backend.syncMode : "auto"
-    readonly property int idleDelay: backend ? backend.idleDelay : 120
+    readonly property int idleDelay: backend ? backend.idleDelay : 10
     readonly property int pendingCount: backend ? backend.pendingCount : 0
     readonly property bool autoPull: backend ? backend.autoPull : false
     readonly property bool downloadNew: backend ? backend.downloadNew : false
     readonly property bool busy: backend ? backend.busy : false
     readonly property bool syncSetUp: backend ? backend.syncSetUp : true
-    readonly property bool sendChanges: backend ? backend.sendChanges : false
 
     objectName: "remoteSettingsSync"
     spacing: 8
@@ -52,16 +51,6 @@ Column {
         title: "Sync"
     }
 
-    // Once sync is set up: off keeps this computer's changes on this computer (plan 141).
-    ToggleRow {
-        objectName: "remoteSendChanges"
-        visible: page.syncSetUp
-        label: "Send this computer's changes"
-        description: "On: new files, tag edits and moves go to the server. Off: only the server's changes come here."
-        checked: page.sendChanges
-        onToggled: (value) => page.backend.setSendChanges(value)
-    }
-
     RemoteChoiceRow {
         objectName: "remoteSyncMode"
         label: "Sync mode"
@@ -74,13 +63,13 @@ Column {
 
     StepperRow {
         objectName: "remoteIdleDelay"
-        label: "File idle delay (minutes)"
+        label: "File idle delay (seconds)"
         description: "Auto mode waits until a file has not changed for this long, so a file still being written is not sent half done."
-        value: Math.round(page.idleDelay / 60)
+        value: page.idleDelay
         from: 0
-        to: 60
-        step: 1
-        onChosen: (value) => page.backend.setIdleDelayMinutes(value)
+        to: 600
+        step: 5
+        onChosen: (value) => page.backend.setIdleDelaySeconds(value)
     }
 
     ActionRow {

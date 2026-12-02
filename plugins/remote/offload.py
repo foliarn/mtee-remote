@@ -2,18 +2,18 @@
 
 What the person sees:
 
-- **Remove from this computer** (the first choice of the Recycle Bin confirmation for synced
-  tracks) and **Free up space** (the track menu, which opens that confirmation). A track is freed
-  only when the server copy and the local file both still have the SHA-256 of the last sync. The
-  local file goes to the Recycle Bin through ``request.recycle``, and the track becomes a
+- **Delete from this PC** (the first choice of the Recycle Bin confirmation for synced tracks) and
+  **Free up space (keep on server)** (the track menu, which opens that confirmation). A track is
+  freed only when the server copy and the local file both still have the SHA-256 of the last sync.
+  The local file goes to the Recycle Bin through ``request.recycle``, and the track becomes a
   server-only track under the same ``track_id`` (``track_sources.adopt``). A track that changed is
   skipped and nothing moves.
 - **Delete everywhere**: the local file goes to the Recycle Bin and the server copy to the server
   trash. A track that exists only on the server goes to the server trash.
-- **Make available offline** (the action id stays ``download``) turns a server-only track back into
-  a file of this computer under the same ``track_id``, in the folder of its mapping. When that
-  server folder has no mapping yet, the person first picks a watched folder for it
-  (``ui/offline_folder``). A copy the player kept in the cache is reused when its SHA-256 is the one
+- **Download to this PC** (the action id stays ``download``) turns a server-only track back into
+  a file of this computer under the same ``track_id``, in the folder of its mapping. A collection
+  that no mapping holds gets a local folder first (``remote_only.prepare_folders``). A copy the
+  player kept in the cache is reused when its SHA-256 is the one
   the server reports.
 
 Nothing here deletes a file permanently. A file of this computer leaves only through the core's
@@ -46,11 +46,10 @@ from .cache import ext_of, open_cache
 from .client import ApiError, DownloadError, NetworkError, RemoteClient
 from .fetch import _folder_of, _location
 from .hashing import hash_tracks
-from .offline import unmapped_roots
+from .remote_only import FolderError, prepare_folders
 from .sources import server_row, source_track_of
 from .store import CachedHashes, FolderMapping, RemoteStore, insert_link, write_log
 from .tasks import submit
-from .ui.offline_folder_backend import OFFLINE_DIALOG_ID, OfflineFolderBackend
 
 LINKED = "linked"
 SERVER_ONLY = "server_only"
@@ -60,7 +59,8 @@ REMOVE_LOCAL = "remove_local"
 DELETE_EVERYWHERE = "delete_everywhere"
 FREE_UP_ACTION = "free_up_space"
 DOWNLOAD_ACTION = "download"
-OFFLINE_LABEL = "Make available offline"
+FREE_UP_LABEL = "Free up space (keep on server)"
+DOWNLOAD_LABEL = "Download to this PC"
 GROUP = "Remote"
 INCOMING_DIR = "incoming"
 
@@ -72,7 +72,7 @@ REASON_KEY_TAKEN = "its server copy is already known under another track"
 _CHUNK = 400
 _NOT_CONNECTED = "Connect to MTEE Remote first. Nothing was moved."
 _PREPARING = "The server is still preparing this track; try again later."
-_NO_FOLDER = "Set up sync for this server folder first (Plugins > MTEE Remote, Sync tab)."
+_NO_FOLDER = "This song has no folder on this computer yet. Download it from the Sync page."
 
 
 class OffloadError(Exception):
@@ -134,8 +134,11 @@ def offer_choices(
         choices.append(
             DeleteChoice(
                 REMOVE_LOCAL,
-                "Remove from this computer",
-                description=f"Frees {freed}. The tracks stay on the server and play from there.",
+                "Delete from this PC",
+                description=(
+                    f"The file goes to the trash and frees {freed}. It stays on the server: you "
+                    "can still stream it or download it again."
+                ),
                 tone="normal",
                 replaces_recycle=True,
             )
@@ -144,7 +147,9 @@ def offer_choices(
         DeleteChoice(
             DELETE_EVERYWHERE,
             "Delete everywhere",
-            description="Moves the files to the Recycle Bin and the server trash.",
+            description=(
+                "Also removes it from the server, so every device loses it. This cannot be undone."
+            ),
             tone="danger",
             replaces_recycle=True,
         )
@@ -182,6 +187,7 @@ def download_tracks(
     mappings = store.mappings()
     done = 0
     failures: list[str] = []
+    total = len(server)
     for track_id, item_id in server.items():
         job.raise_if_cancelled()
         try:
@@ -193,6 +199,7 @@ def download_tracks(
             failures.append(str(error) or type(error).__name__)
             continue
         done += 1
+        job.report_progress(done / total)
     text = f"Downloaded {done} {_noun(done)}." if done else "Nothing was downloaded."
     if failures:
         text += " " + " ".join(failures)
@@ -206,13 +213,6 @@ class OffloadService:
         self._context = context
         self._store = store
         self._link = link
-        # The folder question of "Make available offline" (plan 141); it starts the download.
-        self._offline = OfflineFolderBackend(context, store, self._start_download)
-
-    @property
-    def offline(self) -> OfflineFolderBackend:
-        """The backend of the ``offline_folder`` dialog, which the plugin declares."""
-        return self._offline
 
     def delete_choices(self) -> DeleteChoices:
         return DeleteChoices(offer=self._offer, run=self._run)
@@ -221,14 +221,14 @@ class OffloadService:
         return [
             TrackAction(
                 FREE_UP_ACTION,
-                "Free up space",
+                FREE_UP_LABEL,
                 GROUP,
                 run=self._free_up,
                 enabled_fn=self._free_up_enabled,
             ),
             TrackAction(
                 DOWNLOAD_ACTION,
-                OFFLINE_LABEL,
+                DOWNLOAD_LABEL,
                 GROUP,
                 run=self._download,
                 enabled_fn=self._download_enabled,
@@ -262,7 +262,7 @@ class OffloadService:
     def _free_up(self, rows: Sequence[Mapping[str, Any]]) -> None:
         ids = _ids_of(rows)
         if ids:
-            # The core confirmation opens with the delete choices; "Remove from this computer" is
+            # The core confirmation opens with the delete choices; "Delete from this PC" is
             # its default. Nothing moves before the person confirms.
             self._context.files.recycle(ids)
 
@@ -274,29 +274,28 @@ class OffloadService:
         return all(states.get(track_id) == REMOTE for track_id in ids)
 
     def _download(self, rows: Sequence[Mapping[str, Any]]) -> None:
-        """Make the selected server tracks available offline (plan 141).
+        """Download the selected server tracks to this PC.
 
-        A server folder with no watched folder yet asks once where its copies go; nothing is
-        downloaded before that. The other selections download at once.
+        Each song goes to the folder of its collection; a collection with no folder here gets one
+        first (``remote_only.prepare_folders``).
         """
         ids = _ids_of(rows)
-        if not ids:
-            return
-        if self._link.client() is None:
-            self._context.notify("Connect to MTEE Remote first.")
-            return
-        missing = unmapped_roots(self._store, _roots_of(self._store, ids))
-        if missing:
-            self._offline.ask(ids, sorted(missing))
-            self._context.open_dialog(OFFLINE_DIALOG_ID, "")
-            return
-        self._start_download(ids)
+        if ids:
+            self.start_download(ids)
 
-    def _start_download(self, ids: list[str]) -> None:
-        """Download the server-only tracks of ``ids`` in a job; the folders are mapped by now."""
+    def start_download(self, ids: list[str]) -> None:
+        """Download the server-only tracks of ``ids`` in a job; their folders are made first.
+
+        Graphical thread: a new folder is added to the library here.
+        """
         client = self._link.client()
         if client is None:
             self._context.notify("Connect to MTEE Remote first.")
+            return
+        try:
+            prepare_folders(self._context, self._store, ids)
+        except FolderError as error:
+            self._context.notify(str(error))
             return
         submit(
             self._context,
@@ -665,16 +664,3 @@ def _chunks(values: Sequence[str]) -> list[list[str]]:
 
 def _marks(values: Sequence[str]) -> str:
     return ", ".join("?" for _ in values)
-
-
-def _roots_of(store: RemoteStore, track_ids: Sequence[str]) -> set[str]:
-    """The server roots of the server-only tracks among ``track_ids``."""
-    roots: set[str] = set()
-    for chunk in _chunks(track_ids):
-        found = store.connection().execute(
-            "SELECT DISTINCT root_id FROM remote_server_items"
-            f" WHERE source_track_id IN ({_marks(chunk)})",
-            chunk,
-        )
-        roots.update(str(row["root_id"]) for row in found.fetchall())
-    return roots

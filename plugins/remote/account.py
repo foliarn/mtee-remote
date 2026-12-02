@@ -25,7 +25,6 @@ from mtee.plugins.api import CapabilityUnavailableError, JobId, PluginContext
 
 from .client import RemoteClient
 from .connection import ConnectionManager
-from .direction import DOWNLOAD_ONLY, sync_direction
 from .first_match import sync_is_set_up
 from .tasks import submit
 
@@ -89,8 +88,6 @@ def sync_avatar(context: PluginContext, client: RemoteClient, *, check_server: b
 
 
 def _can_send(context: PluginContext, local: bytes) -> bool:
-    if sync_direction(context) == DOWNLOAD_ONLY:
-        return False  # this computer's changes are not sent (plan 141)
     return content_type_of(local) is not None and len(local) <= MAX_AVATAR_BYTES
 
 

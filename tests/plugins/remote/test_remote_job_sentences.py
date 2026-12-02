@@ -26,13 +26,6 @@ from mtee.plugins.remote.engine import (  # pyright: ignore[reportMissingImports
     PassResult,
     pass_sentence,
 )
-from mtee.plugins.remote.first_match import (  # pyright: ignore[reportMissingImports]
-    MatchReport,
-    SyncSummary,
-    matched_sentence,
-    sync_set_up_sentence,
-)
-from mtee.plugins.remote.matcher import MatchResult  # pyright: ignore[reportMissingImports]
 from mtee.plugins.remote.push import (  # pyright: ignore[reportMissingImports]
     DetectReport,
     QueueReport,
@@ -140,27 +133,6 @@ def test_the_connect_sentence_names_the_server_and_the_device() -> None:
         "Signed in to music.example.net as Studio laptop, but the server is offline now."
     )
     assert "secret" not in connected_sentence(session)
-
-
-def test_the_first_match_sentences() -> None:
-    report = MatchReport(
-        result=MatchResult(),
-        local_total=2617,
-        server_total=2700,
-        skipped=0,
-        unhashed=0,
-        mappings=1,
-    )
-    assert matched_sentence(report) == (
-        "Compared 2,617 tracks of this computer with 2,700 on the server."
-    )
-    summary = SyncSummary(linked=5, conflicts=2, queued=1, server_items=3, waiting=("c1", "c2"))
-    assert sync_set_up_sentence(summary, "computer") == (
-        "Sync set up: 5 linked, 1 to upload, 3 server only, 2 with the same audio being settled."
-    )
-    assert sync_set_up_sentence(summary, "later") == (
-        "Sync set up: 5 linked, 1 to upload, 3 server only, 2 tags to decide."
-    )
 
 
 def test_the_settle_sentence_says_where_a_failed_pair_waits() -> None:
